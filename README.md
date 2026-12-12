@@ -1,10 +1,10 @@
 # Restore Engine
 
-[![CI](https://github.com/RobertLukan/restore-engine/actions/workflows/ci.yml/badge.svg)](https://github.com/RobertLukan/restore-engine/actions/workflows/ci.yml)
+[![CI](https://github.com/Stackvolve/restore-engine/actions/workflows/ci.yml/badge.svg)](https://github.com/Stackvolve/restore-engine/actions/workflows/ci.yml)
 
 Proxmox Backup Server → Proxmox VE restore orchestrator (API/UI + worker + Redis queue).
 
-Dark dashboard for operators: multi-select backup table, bulk enqueue, recovery plans, drills, and a restores progress tab. UI patterns are similar to the separate [migration-engine](https://github.com/RobertLukan/migration-engine) project (VMware → Proxmox).
+Dark dashboard for operators: multi-select backup table, bulk enqueue, recovery plans, drills, and a restores progress tab. UI patterns are similar to the separate [migration-engine](https://github.com/Stackvolve/migration-engine) project (VMware → Proxmox).
 
 ## UI
 
@@ -171,10 +171,10 @@ Do not publish restore-engine on **8007** in public docs — that is PBS’s usu
 
 Full guide (host network, Mac VPN lab, Apple Silicon → amd64, LXC, air-gap): **[DOCKER.md](DOCKER.md)**.
 
-**Container image (GHCR):** [`ghcr.io/robertlukan/restore-engine`](https://github.com/RobertLukan/restore-engine/pkgs/container/restore-engine)
+**Container image (GHCR):** [`ghcr.io/stackvolve/restore-engine`](https://github.com/Stackvolve/restore-engine/pkgs/container/restore-engine)
 
 ```bash
-git clone https://github.com/RobertLukan/restore-engine.git
+git clone https://github.com/Stackvolve/restore-engine.git
 cd restore-engine
 cp config.docker.example.yaml config.docker.yaml
 # edit config.docker.yaml — host-network default:
@@ -348,18 +348,22 @@ Contributing and security: **[CONTRIBUTING.md](CONTRIBUTING.md)**, **[SECURITY.m
 
 ---
 
+## License
+
+[MIT](LICENSE), © 2026 Stackvolve Systems Ltd.
+
 ## 🧩 The Proxmox Enterprise Lifecycle Suite
 
 This repository is part of an open-source automation suite engineered to bring enterprise orchestration, zero-drama cutovers, and verifiable disaster recovery to **Proxmox VE** and **Proxmox Backup Server**:
 
 | Lifecycle Phase | Project | Description |
 | :--- | :--- | :--- |
-| **1. Migrate (Day 0)** | [**migration-engine**](https://github.com/RobertLukan/migration-engine) | VMware ESXi → Proxmox VE mass migration orchestrator (FastAPI + Redis worker queue, direct SCSI boot import, QGA & WinRM automation). |
-| **2. Provision (Day 1)** | [**proxmox-guestos-customization**](https://github.com/RobertLukan/proxmox-guestos-customization) | VMware-style Windows template cloning, QGA-driven Sysprep, static/DHCP networking, AD domain join, and bulk VDI rollout sidecar. |
-| **3. Recover & Assure (Day 2)** | [**restore-engine**](https://github.com/RobertLukan/restore-engine) | Multi-cluster PBS → PVE disaster recovery orchestrator, automated isolated DR drills, QGA/HTTP assurance gates, and RTO compliance reporting. |
+| **1. Migrate (Day 0)** | [**migration-engine**](https://github.com/Stackvolve/migration-engine) | VMware ESXi → Proxmox VE mass migration orchestrator (FastAPI + Redis worker queue, direct SCSI boot import, QGA & WinRM automation). |
+| **2. Provision (Day 1)** | [**proxmox-guestos-customization**](https://github.com/Stackvolve/proxmox-guestos-customization) | VMware-style Windows template cloning, QGA-driven Sysprep, static/DHCP networking, AD domain join, and bulk VDI rollout sidecar. |
+| **3. Recover & Assure (Day 2)** | [**restore-engine**](https://github.com/Stackvolve/restore-engine) | Multi-cluster PBS → PVE disaster recovery orchestrator, automated isolated DR drills, QGA/HTTP assurance gates, and RTO compliance reporting. |
 | **4. Foundation (IaC)** | *PVE Infrastructure-as-Code (WIP)* | Declarative cluster state, SDN, Ceph/storage, and zero-drift configuration management *(Public preview coming soon)*. |
 
 ### 🏢 Enterprise Architecture & Commercial Support
 Maintained by **Robert Lukan** — Founder & Principal Architect at **Stackvolve Systems Ltd**.  
 Planning a large-scale transition off VMware or legacy HCI toward open-source European digital sovereignty? We help organizations design, automate, and execute production Proxmox VE & Ceph migrations and NIS2-compliant DR architectures.  
-👉 Connect via [**LinkedIn**](https://www.linkedin.com/in/robertlukan/) or reach out through [**Stackvolve Systems**](https://github.com/RobertLukan).
+👉 Connect via [**LinkedIn**](https://www.linkedin.com/in/robertlukan/) or reach out through [**Stackvolve Systems**](https://github.com/Stackvolve).

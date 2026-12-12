@@ -1889,11 +1889,25 @@ def health() -> JSONResponse:
     return JSONResponse(status_code=200 if overall else 503, content=body)
 
 
+_VERSION_FILE = Path(__file__).resolve().parent / "VERSION"
+
+
+def app_version() -> str:
+    """Release version: ``RESTORE_ENGINE_VERSION`` if set, else the VERSION file."""
+    override = (os.environ.get("RESTORE_ENGINE_VERSION") or "").strip()
+    if override:
+        return override
+    try:
+        return _VERSION_FILE.read_text(encoding="utf-8").strip() or "0.0.0"
+    except OSError:
+        return "0.0.0"
+
+
 @app.get("/version")
 def version() -> dict[str, str]:
     out = {
         "name": "restore-engine",
-        "version": (os.environ.get("RESTORE_ENGINE_VERSION") or "0.3.0").strip(),
+        "version": app_version(),
     }
     rev = (os.environ.get("RESTORE_ENGINE_GIT_REVISION") or "").strip()
     if rev:

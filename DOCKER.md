@@ -36,16 +36,16 @@ From this directory you can **pull a release image** from GitHub Container Regis
 
 ### Pull from GHCR (recommended)
 
-Published on each [GitHub release](https://github.com/RobertLukan/restore-engine/releases):
+Published on each [GitHub release](https://github.com/Stackvolve/restore-engine/releases):
 
 ```bash
-docker pull ghcr.io/robertlukan/restore-engine:0.3.0
+docker pull ghcr.io/stackvolve/restore-engine:<version>   # e.g. the value in VERSION
 # or: docker compose pull
 ```
 
-Image: **`ghcr.io/robertlukan/restore-engine`** — tags match release versions (`0.3.0`, `latest`).
+Image: **`ghcr.io/stackvolve/restore-engine`** — tags match release versions (the `VERSION` file, and `latest`). Images up to 0.3.0 were published under `ghcr.io/robertlukan/restore-engine`.
 
-Set `RESTORE_ENGINE_IMAGE_TAG` in the environment or `.env` to pin a version (Compose default: `0.3.0`).
+Set `RESTORE_ENGINE_IMAGE_TAG` in the environment or `.env` to pin a version (Compose default: the release in `VERSION`).
 
 ### Build locally
 
@@ -144,7 +144,7 @@ Or minimal core only:
 ```bash
 docker compose build
 docker pull redis:7-alpine
-docker save ghcr.io/robertlukan/restore-engine:0.3.0 redis:7-alpine -o restore-engine-bundle-amd64.tar
+docker save ghcr.io/stackvolve/restore-engine:$(cat VERSION) redis:7-alpine -o restore-engine-bundle-amd64.tar
 ```
 
 Copy the **`.tar`** bundle, this **`docker-compose.yml`**, and **`config.docker.yaml`** (create from example; never commit secrets) to the offline host, then:

@@ -49,6 +49,15 @@ STATIC_DIR = Path(__file__).resolve().parent / "static"
 
 _DEFAULT_SESSION_SECRET = "dev-insecure-session-secret-change-me"
 _MIN_SESSION_SECRET_LEN = 32
+# Values that have shipped in example configs. Anyone can read them, so a
+# session cookie signed with one of them can be forged.
+_KNOWN_EXAMPLE_SESSION_SECRETS = frozenset(
+    {
+        _DEFAULT_SESSION_SECRET,
+        "change-me-use-a-long-random-string-at-least-32-chars",
+    }
+)
+_PLACEHOLDER_MARKERS = ("change-me", "changeme", "replace-me", "example")
 
 ui_module.CONFIG_PATH = CONFIG_PATH
 
@@ -71,9 +80,21 @@ def validate_session_secret(cfg: dict[str, Any]) -> None:
         raise RuntimeError(
             f"ui.session_secret must be at least {_MIN_SESSION_SECRET_LEN} characters"
         )
-    if secret == _DEFAULT_SESSION_SECRET:
+    lowered = secret.lower()
+    if secret in _KNOWN_EXAMPLE_SESSION_SECRETS or any(m in lowered for m in _PLACEHOLDER_MARKERS):
         raise RuntimeError(
-            "ui.session_secret must not use the default dev placeholder; set a unique random value"
+            "ui.session_secret is still a placeholder from the example config; set a unique "
+            'random value, for example the output of: python -c "import secrets; '
+            'print(secrets.token_urlsafe(48))"'
+        )
+
+
+def validate_ui_password(cfg: dict[str, Any]) -> None:
+    """Refuse startup when the dashboard password is still an example placeholder."""
+    password = str((cfg.get("ui") or {}).get("password") or "").strip()
+    if password and any(m in password.lower() for m in _PLACEHOLDER_MARKERS):
+        raise RuntimeError(
+            "ui.password is still a placeholder from the example config; set your own password"
         )
 
 
@@ -1808,6 +1829,7 @@ app = FastAPI(title="Restore Engine")
 cfg_boot = load_config()
 try:
     validate_session_secret(cfg_boot)
+    validate_ui_password(cfg_boot)
 except RuntimeError as exc:
     print(f"restore-engine: {exc}", file=sys.stderr)
     raise SystemExit(1) from exc

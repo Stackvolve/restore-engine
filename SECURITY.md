@@ -27,7 +27,10 @@ restore-engine is an **infrastructure admin tool** with a **trusted-operator** s
 
 - Browser login uses a shared `ui.password` and signed session cookie (`ui.session_secret`).
 - Optional API tokens (`ui.api_tokens`) with operator (full) or viewer (read-only) roles.
-- **`ui.session_secret` is always required** (cookie sessions stay enabled even for token-only deployments). **Startup fails** if it is missing, too short (<32), or the known dev placeholder.
+- **`ui.session_secret` is always required** (cookie sessions stay enabled even for token-only deployments). **Startup fails** if it is missing, too short (<32), or a placeholder from an example config (the value shipped in `config.docker.example.yaml` is refused).
+- **Startup fails** if `ui.password` is still a placeholder from the example config.
+- An API token with an unknown `role` is refused, not treated as operator.
+- A saved PBS, PVE or SMTP secret, or webhook secret, is only reused for the same host and port (or webhook URL). Changing the destination without entering the credentials again is refused, so a connection test or save cannot send a saved secret to another server.
 
 ### Network exposure
 

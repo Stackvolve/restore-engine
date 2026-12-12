@@ -227,7 +227,7 @@ Infrastructure metrics (Grafana, Netdata, PVE/PBS OpenTelemetry): **[docs/infra-
 Lab defaults favor convenience. For anything beyond a closed lab:
 
 1. **TLS** — put a reverse proxy (Caddy/nginx) in front of the UI port (`:8000` host-net or `:8001` bridge) with HTTPS and secure cookies; do not expose plain HTTP on a shared network.
-2. **`ui.session_secret` (required) / `ui.password`** — strong unique values; the API **refuses to start** if `ui.session_secret` is missing, shorter than 32 characters, or the dev placeholder (including token-only deployments).
+2. **`ui.session_secret` (required) / `ui.password`** — strong unique values; the API **refuses to start** if `ui.session_secret` is missing, shorter than 32 characters, or a placeholder from an example config (including token-only deployments).
 3. **`worker.require_verified_to_run: true`** (or `plans.require_verified_to_run`) — block production Runs until readiness is VERIFIED (drills/Assure can still use `allow_unverified` where intended).
 4. **Secrets** — keep `config.docker.yaml` out of git; prefer API tokens over passwords; treat SMTP password and PBS/PVE tokens as sensitive.
 5. **Redis** — prefer localhost-only publish (`127.0.0.1:6380`) or internal Docker network; do not expose Redis on a shared LAN in production.

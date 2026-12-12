@@ -81,7 +81,7 @@ def test_put_pbs_servers_preserves_masked_secret_and_drops_legacy(
             "pbs_servers": [
                 {
                     "id": "main",
-                    "host": "10.9.9.9",
+                    "host": "127.0.0.1",  # same host and port as saved
                     "port": 8007,
                     "verify_ssl": False,
                     "api_token_id": "root@pam!restore",
@@ -107,7 +107,7 @@ def test_put_pbs_servers_preserves_masked_secret_and_drops_legacy(
     servers = saved["pbs_servers"]
     assert len(servers) == 2
     main = next(s for s in servers if s["id"] == "main")
-    assert main["host"] == "10.9.9.9"
+    assert main["host"] == "127.0.0.1"
     assert main["api_token_secret"] == "unused-in-tests"  # preserved from fixture
     assert len(main["mounts"]) == 2
     dr = next(s for s in servers if s["id"] == "dr")
@@ -135,7 +135,7 @@ def test_put_proxmox_blank_password_preserves_existing(
         "/api/ui/credentials",
         json={
             "proxmox": {
-                "host": "203.0.113.20",
+                "host": "127.0.0.1",  # same host: saved password is kept
                 "user": "svc@pve",
                 "password": "",  # blank UI field must not wipe
                 "api_token_id": "",
@@ -146,7 +146,7 @@ def test_put_proxmox_blank_password_preserves_existing(
     assert r.status_code == 200
     saved = yaml.safe_load(tmp_cfg.read_text())
     assert saved["proxmox"]["password"] == "keep-me"
-    assert saved["proxmox"]["host"] == "203.0.113.20"
+    assert saved["proxmox"]["host"] == "127.0.0.1"
 
 
 def test_put_worker_clamps_to_minimum_one(
@@ -183,7 +183,7 @@ def test_credentials_expose_pve_clusters_and_put_persists(
             "pve_clusters": [
                 {
                     "id": "default",
-                    "host": "10.1.1.1",
+                    "host": "127.0.0.1",
                     "port": 8006,
                     "verify_ssl": False,
                     "default_node": "pve1",
@@ -214,5 +214,6 @@ def test_credentials_expose_pve_clusters_and_put_persists(
     assert saved["pve_clusters"][1]["id"] == "dr"
     assert saved["pve_clusters"][1]["api_token_secret"] == "new-dr-secret"
     # Legacy mirror of default/first cluster
-    assert saved["proxmox"]["host"] == "10.1.1.1"
+    assert saved["proxmox"]["host"] == "127.0.0.1"
+    assert saved["pve_clusters"][0]["api_token_secret"] == "unused-in-tests"
     assert "id" not in saved["proxmox"]

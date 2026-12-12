@@ -26,8 +26,9 @@ RUN apt-get update \
 COPY requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
 
-COPY main.py worker.py ui.py states.py client_errors.py pbs_client.py pve_client.py sources.py plans.py jobs.py progress_parse.py queue_control.py pbs_wire.py reports.py notifications.py concurrency.py audit.py job_hygiene.py metrics_collect.py clusters.py VERSION ./
+COPY main.py worker.py ui.py states.py client_errors.py pbs_client.py pve_client.py sources.py plans.py jobs.py progress_parse.py queue_control.py pbs_wire.py reports.py notifications.py concurrency.py audit.py job_hygiene.py metrics_collect.py clusters.py login_security.py VERSION ./
 COPY static/ ./static/
+COPY scripts/hash-password.py ./scripts/
 COPY config.docker.example.yaml /app/config.docker.yaml
 
 EXPOSE 8000

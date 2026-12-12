@@ -22,6 +22,7 @@ from starlette.middleware.sessions import SessionMiddleware
 import ui as ui_module
 import plans as plans_module
 from client_errors import public_error_message
+from login_security import is_password_hash
 from jobs import enqueue_restores, job_key
 from pbs_client import list_vm_backups
 from pbs_wire import estimate_fidx_usage_cached
@@ -90,12 +91,35 @@ def validate_session_secret(cfg: dict[str, Any]) -> None:
 
 
 def validate_ui_password(cfg: dict[str, Any]) -> None:
-    """Refuse startup when the dashboard password is still an example placeholder."""
-    password = str((cfg.get("ui") or {}).get("password") or "").strip()
+    """Refuse startup on a placeholder password or a malformed ``ui.password_hash``.
+
+    A plain-text ``ui.password`` still works but logs a warning; prefer
+    ``ui.password_hash`` (``python scripts/hash-password.py``).
+    """
+    ui = cfg.get("ui") or {}
+    stored_hash = str(ui.get("password_hash") or "").strip()
+    if stored_hash:
+        if not is_password_hash(stored_hash):
+            raise RuntimeError(
+                "ui.password_hash is not a valid hash; generate one with: python scripts/hash-password.py"
+            )
+        return
+    password = str(ui.get("password") or "").strip()
     if password and any(m in password.lower() for m in _PLACEHOLDER_MARKERS):
         raise RuntimeError(
             "ui.password is still a placeholder from the example config; set your own password"
         )
+    if password:
+        print(
+            "restore-engine: warning: ui.password is stored in plain text; replace it with "
+            "ui.password_hash (python scripts/hash-password.py)",
+            file=sys.stderr,
+        )
+
+
+def session_cookie_secure(cfg: dict[str, Any]) -> bool:
+    """``ui.secure_cookie: true`` marks the session cookie Secure (HTTPS only)."""
+    return bool((cfg.get("ui") or {}).get("secure_cookie", False))
 
 
 def load_session_secret(cfg: dict[str, Any]) -> str:
@@ -1825,7 +1849,9 @@ def get_job_log(job_id: str, limit: int = 200) -> list[dict[str, Any]]:
     return parsed
 
 
-app = FastAPI(title="Restore Engine")
+# The OpenAPI schema lists every route; serve it (and the docs pages) only
+# to signed-in users. See the /openapi.json and /docs routes below.
+app = FastAPI(title="Restore Engine", docs_url=None, redoc_url=None, openapi_url=None)
 cfg_boot = load_config()
 try:
     validate_session_secret(cfg_boot)
@@ -1834,13 +1860,80 @@ except RuntimeError as exc:
     print(f"restore-engine: {exc}", file=sys.stderr)
     raise SystemExit(1) from exc
 session_secret = load_session_secret(cfg_boot)
-app.add_middleware(SessionMiddleware, secret_key=session_secret)
+app.add_middleware(
+    SessionMiddleware,
+    secret_key=session_secret,
+    same_site="lax",
+    https_only=session_cookie_secure(cfg_boot),
+)
 app.include_router(ui_router)
 app.include_router(api)
 
 
+_HEALTH_CACHE_TTL_SEC = 15.0
+_health_cache: dict[str, Any] = {"at": 0.0, "body": None}
+_health_lock = threading.Lock()
+
+
+def _reset_health_cache() -> None:
+    with _health_lock:
+        _health_cache.update(at=0.0, body=None)
+
+
+def _redis_ping() -> tuple[bool, str]:
+    try:
+        redis_client().ping()
+        return True, "reachable"
+    except Exception as exc:
+        return False, public_error_message(exc, prefix="redis unreachable")
+
+
 @app.get("/health")
-def health() -> JSONResponse:
+def health(request: Request) -> JSONResponse:
+    """Liveness for everyone; backend checks only for signed-in callers.
+
+    Anonymous callers get Redis reachability only, so the endpoint cannot be
+    used to make the engine log in to PBS/PVE or to read their details.
+    Signed-in callers (session or API token) get the full component report,
+    cached for a few seconds.
+    """
+    try:
+        ui_module.require_ui_session(request)
+    except HTTPException:
+        redis_ok, _ = _redis_ping()
+        return JSONResponse(
+            status_code=200 if redis_ok else 503,
+            content={
+                "ok": redis_ok,
+                "status": "ok" if redis_ok else "degraded",
+                "components": {"redis": {"ok": redis_ok}},
+                "detail": "sign in for component details",
+            },
+        )
+    import time as _time
+
+    with _health_lock:
+        now = _time.monotonic()
+        body = _health_cache["body"]
+        if body is None or now - _health_cache["at"] >= _HEALTH_CACHE_TTL_SEC:
+            body = _full_health()
+            _health_cache.update(at=now, body=body)
+    return JSONResponse(status_code=200 if body["ok"] else 503, content=body)
+
+
+@app.get("/openapi.json", include_in_schema=False, dependencies=[Depends(ui_module.require_ui_session)])
+def openapi_schema() -> JSONResponse:
+    return JSONResponse(app.openapi())
+
+
+@app.get("/docs", include_in_schema=False, dependencies=[Depends(ui_module.require_ui_session)])
+def api_docs() -> Response:
+    from fastapi.openapi.docs import get_swagger_ui_html
+
+    return get_swagger_ui_html(openapi_url="/openapi.json", title="Restore Engine API")
+
+
+def _full_health() -> dict[str, Any]:
     config_ok = False
     config_detail = ""
     cfg: dict[str, Any] = {}
@@ -1866,14 +1959,7 @@ def health() -> JSONResponse:
     pbs = ui_module.health_pbs_component(cfg) if config_ok else {"ok": False, "detail": "config not loaded"}
     pve = ui_module.health_proxmox_component(cfg) if config_ok else {"ok": False, "detail": "config not loaded"}
 
-    redis_ok = False
-    redis_detail = ""
-    try:
-        redis_client().ping()
-        redis_ok = True
-        redis_detail = "reachable"
-    except Exception as exc:
-        redis_detail = public_error_message(exc, prefix="redis unreachable")
+    redis_ok, redis_detail = _redis_ping()
 
     overall = config_ok and pbs["ok"] and pve["ok"] and redis_ok
     body = {
@@ -1886,7 +1972,7 @@ def health() -> JSONResponse:
             "redis": {"ok": redis_ok, "detail": redis_detail},
         },
     }
-    return JSONResponse(status_code=200 if overall else 503, content=body)
+    return body
 
 
 _VERSION_FILE = Path(__file__).resolve().parent / "VERSION"

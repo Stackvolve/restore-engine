@@ -63,7 +63,7 @@ docker compose up -d
 
 Open **http://127.0.0.1:8000** (host-network default). Log in with `ui.password` from the config file (default baked from `config.docker.example.yaml`: change it for anything beyond a throwaway lab).
 
-Health: **GET http://127.0.0.1:8000/health** (checks Redis and config).  
+Health: **GET http://127.0.0.1:8000/health**: Redis reachability for anyone; with a session or API token it also checks config, PBS and PVE.  
 Version: **GET http://127.0.0.1:8000/version**.
 
 Bridge overlay UI/health use **:8001** instead.

@@ -250,8 +250,9 @@ In `config.yaml` / `config.docker.yaml`:
 
 ```yaml
 ui:
-  password: "..."
+  password_hash: "scrypt$..."   # python scripts/hash-password.py (or plain `password:`, with a warning)
   session_secret: "..."
+  secure_cookie: true           # when served over HTTPS
   api_tokens:
     - name: automation
       token: "long-random-secret"

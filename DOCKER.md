@@ -74,7 +74,7 @@ Bridge overlay UI/health use **:8001** instead.
 2. Set **`redis.url`** for your networking mode:
    - Host-network (default): `redis://127.0.0.1:6380/0`
    - Bridge overlay: `redis://redis:6379/0`
-3. Set **`ui.password`** and **`ui.session_secret`** (session secret must be non-empty; long random string ≥32).
+3. Set **`ui.password`** and **`ui.session_secret`** (session secret must be a long random string ≥32 and not the example placeholder, which is refused at startup; generate one with `python -c "import secrets; print(secrets.token_urlsafe(48))"`).
 4. Fill **`pve_clusters[]`** and **`pbs_servers[]`** (each mount needs `pve_cluster_id` + `pve_storage`). Legacy single `proxmox:` / `pbs:` still maps to cluster `default`.
 5. Optional: `ui.plan_run_cleanup_enabled: true` for the Cleanup tab / `/api/cleanup/*`.
 6. Compose already mounts `./config.docker.yaml` for api/worker in the default file — keep that path gitignored.

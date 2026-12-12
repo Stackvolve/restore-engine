@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import copy
+import logging
 import secrets
 from pathlib import Path
 from typing import Any
@@ -15,6 +16,8 @@ from pydantic import BaseModel, Field
 from client_errors import public_error_message
 from pbs_client import list_vm_backups, probe_pbs_connection as test_pbs_connection
 from pve_client import connect_proxmox, list_cluster_nodes, list_node_storages, test_proxmox_connection
+
+logger = logging.getLogger(__name__)
 
 CONFIG_PATH: Path | None = None
 MASK = "********"
@@ -54,7 +57,13 @@ def _match_api_token(cfg: dict[str, Any], raw_token: str) -> dict[str, str] | No
             continue
         role = str(entry.get("role") or "operator").strip().lower()
         if role not in {"operator", "viewer"}:
-            role = "operator"
+            # A typo such as "veiwer" must not grant full operator access.
+            logger.warning(
+                "api token %r has unknown role %r; token refused (use operator or viewer)",
+                str(entry.get("name") or "api"),
+                role,
+            )
+            return None
         name = str(entry.get("name") or "api").strip() or "api"
         return {"name": name, "role": role}
     return None
@@ -348,23 +357,103 @@ class ProxmoxTestOverrides(BaseModel):
 router = APIRouter(tags=["ui"])
 
 
+def _is_secret_placeholder(value: Any) -> bool:
+    """True when a form sent no new secret (blank, ``None`` or the mask)."""
+    if value is None:
+        return True
+    return isinstance(value, str) and value.strip() in ("", MASK)
+
+
+def same_endpoint(prior: dict[str, Any] | None, host: Any, port: Any, default_port: int) -> bool:
+    """True when ``host``/``port`` name the endpoint ``prior`` was saved for."""
+    if not prior:
+        return False
+    old_host = str(prior.get("host") or "").strip().lower()
+    new_host = str(host or "").strip().lower()
+    if not old_host or old_host != new_host:
+        return False
+    try:
+        return int(prior.get("port") or default_port) == int(port or default_port)
+    except (TypeError, ValueError):
+        return False
+
+
+def resolve_secrets(
+    incoming: dict[str, Any],
+    prior: dict[str, Any] | None,
+    fields: tuple[str, ...],
+    *,
+    same_target: bool,
+    label: str,
+) -> dict[str, str]:
+    """Return the secret values to use for one saved entry.
+
+    A blank or masked field means "keep the saved secret", but only while the
+    entry still points at the same endpoint. A saved secret is never sent to a
+    different host: when the endpoint changed, unsent secrets are dropped, and
+    if that would drop every saved secret with none sent in its place, the
+    request is refused so the operator re-enters the credentials.
+    """
+    prior = prior or {}
+    out: dict[str, str] = {}
+    sent_new = False
+    dropped = False
+    for field in fields:
+        value = incoming.get(field)
+        if not _is_secret_placeholder(value):
+            out[field] = str(value).strip()
+            sent_new = True
+            continue
+        saved = str(prior.get(field) or "")
+        if same_target:
+            out[field] = saved
+        else:
+            out[field] = ""
+            dropped = dropped or bool(saved.strip())
+    if dropped and not sent_new:
+        raise HTTPException(
+            status_code=400,
+            detail=(
+                f"{label}: the host changed, so enter the credentials again. "
+                "Saved secrets are only reused for the same host and port."
+            ),
+        )
+    return out
+
+
 def _merge_partial(target: dict[str, Any], partial: BaseModel | None, secret_fields: set[str]) -> None:
     """Merge a partial update into ``target``.
 
     For secret fields, blank or masked values mean \"keep the existing secret\"
-    (same behaviour as PBS server persistence). Sending an explicit new value
+    (same behaviour as PBS server persistence), as long as the host and port
+    stay the same; see :func:`resolve_secrets`. Sending an explicit new value
     replaces it.
     """
     if not partial:
         return
-    for key, value in partial.model_dump(exclude_unset=True).items():
-        if value is None:
+    data = partial.model_dump(exclude_unset=True)
+    if secret_fields:
+        prior = dict(target)
+        host = data["host"] if data.get("host") is not None else prior.get("host")
+        port = data["port"] if data.get("port") is not None else prior.get("port")
+        same = same_endpoint(prior, host, port, 8006)
+        resolved = resolve_secrets(
+            data,
+            prior,
+            tuple(sorted(secret_fields)),
+            same_target=same,
+            label=f"Proxmox VE {prior.get('id') or host or ''}".strip(),
+        )
+    for key, value in data.items():
+        if key in secret_fields or value is None:
             continue
-        if key in secret_fields:
-            text = value.strip() if isinstance(value, str) else value
-            if text in ("", MASK):
-                continue
         target[key] = value
+    if secret_fields:
+        # Also covers secrets the request left out entirely: they must not
+        # follow the entry to a new host either.
+        for key, value in resolved.items():
+            if value or key in target:
+                target[key] = value
 
 
 @router.get("/api/auth/status")
@@ -469,13 +558,16 @@ def _persist_servers(existing: list[dict[str, Any]], incoming: list[PBSServerMod
             n += 1
         used_ids.add(server_id)
 
-        secret = (server.api_token_secret or "").strip()
-        if secret in ("", MASK):
-            secret = str((by_id.get(server.id) or {}).get("api_token_secret", ""))
-
-        password = (server.password or "").strip()
-        if password in ("", MASK):
-            password = str((by_id.get(server.id) or {}).get("password", ""))
+        prior = by_id.get(server.id) or {}
+        kept = resolve_secrets(
+            {"api_token_secret": server.api_token_secret, "password": server.password},
+            prior,
+            ("api_token_secret", "password"),
+            same_target=same_endpoint(prior, server.host, server.port, 8007),
+            label=f"PBS server {server.id or server.host}",
+        )
+        secret = kept["api_token_secret"]
+        password = kept["password"]
 
         out.append(
             {
@@ -546,12 +638,15 @@ def _persist_pve_clusters(
         prior = _find_prior_cluster(
             existing, cluster_id=cluster_id, raw_id=raw_id, host=cluster.host
         )
-        secret = (cluster.api_token_secret or "").strip()
-        if secret in ("", MASK):
-            secret = str(prior.get("api_token_secret", ""))
-        password = (cluster.password or "").strip()
-        if password in ("", MASK):
-            password = str(prior.get("password", ""))
+        kept = resolve_secrets(
+            {"api_token_secret": cluster.api_token_secret, "password": cluster.password},
+            prior,
+            ("api_token_secret", "password"),
+            same_target=same_endpoint(prior, cluster.host, cluster.port, 8006),
+            label=f"Proxmox VE {raw_id or cluster.host}",
+        )
+        secret = kept["api_token_secret"]
+        password = kept["password"]
 
         row = {
             "id": cluster_id,
@@ -633,12 +728,20 @@ def put_credentials(body: CredentialsPut) -> dict[str, str]:
         if body.notifications.email:
             em = ncfg.setdefault("email", {})
             data = body.notifications.email.model_dump(exclude_unset=True, by_alias=True)
+            prior_em = dict(em)
+            new_host = data["host"] if data.get("host") is not None else prior_em.get("host")
+            new_port = data["port"] if data.get("port") is not None else prior_em.get("port")
+            kept = resolve_secrets(
+                data,
+                prior_em,
+                ("password",),
+                same_target=same_endpoint(prior_em, new_host, new_port, 587),
+                label="SMTP",
+            )
+            if kept["password"] or "password" in em:
+                em["password"] = kept["password"]
             for key, value in data.items():
                 if key == "password":
-                    text = value.strip() if isinstance(value, str) else value
-                    if text in ("", MASK):
-                        continue
-                    em["password"] = value
                     continue
                 if key == "to" and isinstance(value, str):
                     em["to"] = [x.strip() for x in value.replace(";", ",").split(",") if x.strip()]
@@ -648,11 +751,21 @@ def put_credentials(body: CredentialsPut) -> dict[str, str]:
                 em[key] = value
         if body.notifications.webhook:
             wh = ncfg.setdefault("webhook", {})
-            for key, value in body.notifications.webhook.model_dump(exclude_unset=True).items():
+            wh_data = body.notifications.webhook.model_dump(exclude_unset=True)
+            prior_url = str(wh.get("url") or "").strip()
+            new_url = str(wh_data["url"] if wh_data.get("url") is not None else prior_url).strip()
+            kept = resolve_secrets(
+                wh_data,
+                wh,
+                ("secret",),
+                same_target=bool(prior_url) and prior_url == new_url,
+                label="Webhook",
+            )
+            if kept["secret"] or "secret" in wh:
+                wh["secret"] = kept["secret"]
+            for key, value in wh_data.items():
                 if key == "secret":
-                    text = value.strip() if isinstance(value, str) else value
-                    if text in ("", MASK):
-                        continue
+                    continue
                 if value is None:
                     continue
                 wh[key] = value
@@ -725,16 +838,23 @@ def test_email(body: TestEmailBody | None = None) -> dict[str, Any]:
 
 @router.post("/api/ui/test/pbs", dependencies=[Depends(require_ui_session)])
 def test_pbs(body: PBSServerModel) -> dict[str, Any]:
-    """Test a single PBS server. A masked/blank secret falls back to the saved one."""
+    """Test a single PBS server.
+
+    A masked/blank secret falls back to the saved one only for the same host
+    and port, so a test can never send a saved secret to another server.
+    """
     saved = load_yaml().get("pbs_servers")
     saved_by_id = {str(s.get("id", "")): s for s in saved if isinstance(s, dict)} if isinstance(saved, list) else {}
     prior = saved_by_id.get(body.id) or {}
-    secret = (body.api_token_secret or "").strip()
-    if secret in ("", MASK):
-        secret = str(prior.get("api_token_secret", ""))
-    password = (body.password or "").strip()
-    if password in ("", MASK):
-        password = str(prior.get("password", ""))
+    kept = resolve_secrets(
+        {"api_token_secret": body.api_token_secret, "password": body.password},
+        prior,
+        ("api_token_secret", "password"),
+        same_target=same_endpoint(prior, body.host, body.port, 8007),
+        label=f"PBS server {body.id or body.host}",
+    )
+    secret = kept["api_token_secret"]
+    password = kept["password"]
     probe_cfg = {
         "pbs_servers": [
             {

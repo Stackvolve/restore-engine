@@ -61,3 +61,19 @@ def test_viewer_token_cannot_post(
         headers={"Authorization": "Bearer test-viewer-token"},
     )
     assert r.status_code == 403
+
+
+def test_unknown_token_role_is_refused_not_operator(
+    client: TestClient, ui_module: Any, tmp_path: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _patch_token_config(
+        ui_module,
+        tmp_path,
+        monkeypatch,
+        [{"name": "typo", "token": "test-typo-token", "role": "veiwer"}],
+    )
+    r = client.post(
+        "/api/jobs/queue/pause",
+        headers={"Authorization": "Bearer test-typo-token"},
+    )
+    assert r.status_code == 401

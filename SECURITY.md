@@ -11,7 +11,7 @@
 
 Please **do not** open a public GitHub issue for security-sensitive reports.
 
-Use **[GitHub private vulnerability reporting](https://github.com/RobertLukan/restore-engine/security/advisories/new)** (preferred) or contact the maintainer through GitHub with:
+Use **[GitHub private vulnerability reporting](https://github.com/Stackvolve/restore-engine/security/advisories/new)** (preferred) or contact the maintainer through GitHub with:
 
 - Description and impact
 - Steps to reproduce

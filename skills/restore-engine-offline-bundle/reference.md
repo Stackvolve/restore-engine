@@ -6,7 +6,7 @@
 restore-engine-offline-full-amd64-YYYYMMDD.tar
 ├── OFFLINE-README.txt
 ├── images/
-│   ├── ghcr.io_robertlukan_restore-engine_<ver>.tar.gz
+│   ├── ghcr.io_stackvolve_restore-engine_<ver>.tar.gz
 │   ├── redis_7-alpine.tar.gz
 │   ├── prom_prometheus_*.tar.gz
 │   ├── otel_collector_*.tar.gz

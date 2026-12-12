@@ -3,7 +3,11 @@
 
 FROM python:3.12-slim-bookworm
 
-ARG RESTORE_ENGINE_VERSION=0.3.0
+LABEL org.opencontainers.image.source=https://github.com/Stackvolve/restore-engine \
+      org.opencontainers.image.licenses=MIT
+
+# Empty: the app reads VERSION. Release builds pass the tag as a build arg.
+ARG RESTORE_ENGINE_VERSION=
 ARG RESTORE_ENGINE_GIT_REVISION=unknown
 
 ENV PYTHONUNBUFFERED=1 \
@@ -22,7 +26,7 @@ RUN apt-get update \
 COPY requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
 
-COPY main.py worker.py ui.py states.py client_errors.py pbs_client.py pve_client.py sources.py plans.py jobs.py progress_parse.py queue_control.py pbs_wire.py reports.py notifications.py concurrency.py audit.py job_hygiene.py metrics_collect.py clusters.py ./
+COPY main.py worker.py ui.py states.py client_errors.py pbs_client.py pve_client.py sources.py plans.py jobs.py progress_parse.py queue_control.py pbs_wire.py reports.py notifications.py concurrency.py audit.py job_hygiene.py metrics_collect.py clusters.py VERSION ./
 COPY static/ ./static/
 COPY config.docker.example.yaml /app/config.docker.yaml
 

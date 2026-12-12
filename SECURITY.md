@@ -25,7 +25,12 @@ restore-engine is an **infrastructure admin tool** with a **trusted-operator** s
 
 ### Authentication
 
-- Browser login uses a shared `ui.password` and signed session cookie (`ui.session_secret`).
+- Browser login uses a shared dashboard password and a signed session cookie (`ui.session_secret`).
+- Store the password as **`ui.password_hash`** (scrypt; generate with `python scripts/hash-password.py`). A plain-text `ui.password` still works but logs a warning at startup; the hash wins when both are set.
+- After **10 failed sign-ins within 5 minutes** from one client address, further attempts get **429** until the window passes (per API process).
+- Set **`ui.secure_cookie: true`** when the UI is served over HTTPS (reverse proxy), so the session cookie is never sent over plain HTTP. The cookie is `SameSite=Lax`.
+- **`/health`** returns only Redis reachability to anonymous callers. PBS/PVE checks and their details need a session or API token, and are cached for 15 seconds, so anonymous requests cannot make the engine log in to PBS or PVE.
+- **`/docs`** and **`/openapi.json`** need a session or API token.
 - Optional API tokens (`ui.api_tokens`) with operator (full) or viewer (read-only) roles.
 - **`ui.session_secret` is always required** (cookie sessions stay enabled even for token-only deployments). **Startup fails** if it is missing, too short (<32), or a placeholder from an example config (the value shipped in `config.docker.example.yaml` is refused).
 - **Startup fails** if `ui.password` is still a placeholder from the example config.
@@ -37,6 +42,7 @@ restore-engine is an **infrastructure admin tool** with a **trusted-operator** s
 - Default Compose publishes the UI on host port **8001** (not PBS **8007** or PVE **8006**).
 - Terminate **TLS** at a reverse proxy; do not expose plain HTTP on shared networks.
 - **Do not publish Redis** to the host; Compose Redis has no password on the internal Docker network only.
+- Observability profile: Prometheus is published on **127.0.0.1:9090** only, with its lifecycle (shutdown/reload) API off. Grafana refuses to start until `GRAFANA_ADMIN_PASSWORD` is set; it keeps anonymous **Viewer** access because the Infra tab embeds its dashboards. Note that Grafana only reads the admin password when its data volume is first created.
 
 ### Destructive capabilities
 

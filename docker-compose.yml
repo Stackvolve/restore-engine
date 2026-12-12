@@ -107,9 +107,9 @@ services:
     command:
       - --config.file=/etc/prometheus/prometheus.yml
       - --storage.tsdb.path=/prometheus
-      - --web.enable-lifecycle
     ports:
-      - "9090:9090"
+      # Grafana reaches Prometheus on the compose network; publish locally only.
+      - "127.0.0.1:9090:9090"
 
   otel-collector:
     profiles: [observability]
@@ -134,12 +134,22 @@ services:
     networks: [restore]
     environment:
       GF_SECURITY_ADMIN_USER: admin
+      # Set GRAFANA_ADMIN_PASSWORD in .env. Grafana refuses to start while it
+      # is unset or still the placeholder (see entrypoint below).
       GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_ADMIN_PASSWORD:-change-me-grafana}
       GF_USERS_ALLOW_SIGN_UP: "false"
       GF_AUTH_ANONYMOUS_ENABLED: "true"
       GF_AUTH_ANONYMOUS_ORG_ROLE: Viewer
       GF_SECURITY_ALLOW_EMBEDDING: "true"
       GF_AUTH_ANONYMOUS_ORG_NAME: Main Org.
+    entrypoint:
+      - /bin/sh
+      - -c
+      - |
+        case "$$GF_SECURITY_ADMIN_PASSWORD" in
+          ""|change-me*) echo "grafana: set GRAFANA_ADMIN_PASSWORD (in .env) before starting the observability profile" >&2; exit 1 ;;
+        esac
+        exec /run.sh
     volumes:
       - ./deploy/observability/grafana/provisioning:/etc/grafana/provisioning:ro
       - ./deploy/observability/grafana/dashboards:/var/lib/grafana/dashboards:ro

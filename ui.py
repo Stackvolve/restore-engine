@@ -14,6 +14,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, Field
 
 from client_errors import public_error_message
+from login_security import LoginThrottle, check_dashboard_password
 from pbs_client import list_vm_backups, probe_pbs_connection as test_pbs_connection
 from pve_client import connect_proxmox, list_cluster_nodes, list_node_storages, test_proxmox_connection
 
@@ -465,15 +466,33 @@ def auth_status(request: Request) -> dict[str, bool]:
     }
 
 
+LOGIN_THROTTLE = LoginThrottle(max_failures=10, window_sec=300.0)
+
+
+def _client_key(request: Request) -> str:
+    return request.client.host if request.client else "unknown"
+
+
 @router.post("/api/auth/login")
 def auth_login(request: Request, body: LoginBody) -> dict[str, str]:
+    key = _client_key(request)
+    wait = LOGIN_THROTTLE.retry_after(key)
+    if wait:
+        logger.warning("dashboard login throttled for %s (%ss)", key, wait)
+        raise HTTPException(
+            status_code=429,
+            detail="Too many failed sign-in attempts; try again later",
+            headers={"Retry-After": str(wait)},
+        )
     cfg = load_yaml()
-    expected = (cfg.get("ui") or {}).get("password") or ""
-    if not expected:
-        raise HTTPException(status_code=503, detail="ui.password is not set in config.yaml")
-    ok = secrets.compare_digest(body.password.encode("utf-8"), expected.encode("utf-8"))
+    ok = check_dashboard_password(body.password, cfg.get("ui") or {})
+    if ok is None:
+        raise HTTPException(status_code=503, detail="ui.password_hash (or ui.password) is not set in config.yaml")
     if not ok:
+        LOGIN_THROTTLE.record_failure(key)
+        logger.warning("dashboard login failed from %s", key)
         raise HTTPException(status_code=401, detail="Invalid password")
+    LOGIN_THROTTLE.reset(key)
     request.session["ui_authenticated"] = True
     return {"ok": "true"}
 

@@ -30,3 +30,12 @@ def ui_module():
     import ui as u
 
     return u
+
+
+@pytest.fixture(autouse=True)
+def _fresh_login_throttle(monkeypatch):
+    """Failed logins in one test must not throttle another."""
+    import ui as u
+    from login_security import LoginThrottle
+
+    monkeypatch.setattr(u, "LOGIN_THROTTLE", LoginThrottle(max_failures=10, window_sec=300.0))

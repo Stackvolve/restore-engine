@@ -16,7 +16,7 @@ from h2.config import H2Configuration
 from h2.connection import H2Connection
 from h2.events import DataReceived, ResponseReceived, StreamEnded
 
-from client_errors import tls_client_context
+from app.client_errors import tls_client_context
 
 CHUNK = 4 * 1024 * 1024
 ZERO = hashlib.sha256(b"\x00" * CHUNK).digest()

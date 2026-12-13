@@ -13,10 +13,10 @@ import yaml
 from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, Field
 
-from client_errors import public_error_message
-from login_security import LoginThrottle, check_dashboard_password
-from pbs_client import list_vm_backups, probe_pbs_connection as test_pbs_connection
-from pve_client import connect_proxmox, list_cluster_nodes, list_node_storages, test_proxmox_connection
+from app.client_errors import public_error_message
+from app.login_security import LoginThrottle, check_dashboard_password
+from app.pbs_client import list_vm_backups, probe_pbs_connection as test_pbs_connection
+from app.pve_client import connect_proxmox, list_cluster_nodes, list_node_storages, test_proxmox_connection
 
 logger = logging.getLogger(__name__)
 
@@ -95,7 +95,7 @@ def require_ui_session(request: Request) -> None:
 
 
 def _mount_view(m: dict[str, Any]) -> dict[str, Any]:
-    from clusters import DEFAULT_CLUSTER_ID
+    from app.clusters import DEFAULT_CLUSTER_ID
 
     return {
         "datastore": str(m.get("datastore", "")),
@@ -152,7 +152,7 @@ def pbs_servers_view(cfg: dict[str, Any]) -> list[dict[str, Any]]:
 
 
 def mask_proxmox(p: dict[str, Any], *, cluster_id: str | None = None) -> dict[str, Any]:
-    from clusters import DEFAULT_CLUSTER_ID
+    from app.clusters import DEFAULT_CLUSTER_ID
 
     tok = bool((p.get("api_token_secret") or "").strip())
     pwd = bool((p.get("password") or "").strip())
@@ -176,7 +176,7 @@ def mask_proxmox(p: dict[str, Any], *, cluster_id: str | None = None) -> dict[st
 
 
 def pve_clusters_view(cfg: dict[str, Any]) -> list[dict[str, Any]]:
-    from clusters import load_pve_clusters
+    from app.clusters import load_pve_clusters
 
     return [mask_proxmox(c, cluster_id=c.get("id")) for c in load_pve_clusters(cfg)]
 
@@ -539,7 +539,7 @@ def view_notifications(n: dict[str, Any]) -> dict[str, Any]:
 
 @router.get("/api/ui/credentials", dependencies=[Depends(require_ui_session)])
 def get_credentials() -> dict[str, Any]:
-    from clusters import default_pve_cluster_id, get_pve_cluster
+    from app.clusters import default_pve_cluster_id, get_pve_cluster
 
     cfg = load_yaml()
     clusters = pve_clusters_view(cfg)
@@ -639,7 +639,7 @@ def _find_prior_cluster(
 def _persist_pve_clusters(
     existing: list[dict[str, Any]], incoming: list[PveClusterModel]
 ) -> list[dict[str, Any]]:
-    from clusters import DEFAULT_CLUSTER_ID
+    from app.clusters import DEFAULT_CLUSTER_ID
 
     used_ids: set[str] = set()
     out: list[dict[str, Any]] = []
@@ -690,7 +690,7 @@ def _persist_pve_clusters(
 
 def _apply_legacy_proxmox_partial(cfg: dict[str, Any], partial: ProxmoxPartial) -> None:
     """Merge a singular proxmox update into pve_clusters (default/first) + mirror."""
-    from clusters import DEFAULT_CLUSTER_ID, load_pve_clusters, mirror_proxmox_from_clusters
+    from app.clusters import DEFAULT_CLUSTER_ID, load_pve_clusters, mirror_proxmox_from_clusters
 
     clusters = load_pve_clusters(cfg)
     if not clusters:
@@ -715,7 +715,7 @@ def _apply_legacy_proxmox_partial(cfg: dict[str, Any], partial: ProxmoxPartial) 
 
 @router.put("/api/ui/credentials", dependencies=[Depends(require_ui_session)])
 def put_credentials(body: CredentialsPut) -> dict[str, str]:
-    from clusters import load_pve_clusters, mirror_proxmox_from_clusters
+    from app.clusters import load_pve_clusters, mirror_proxmox_from_clusters
 
     cfg = load_yaml()
     if body.pbs_servers is not None:
@@ -834,7 +834,7 @@ class TestEmailBody(BaseModel):
 @router.post("/api/ui/test/email", dependencies=[Depends(require_ui_session)])
 def test_email(body: TestEmailBody | None = None) -> dict[str, Any]:
     """Send a test email using saved (or form-overridden) SMTP settings."""
-    import notifications as notifications_module
+    from app import notifications as notifications_module
 
     cfg = load_yaml()
     to_list = None
@@ -911,7 +911,7 @@ def test_pbs(body: PBSServerModel) -> dict[str, Any]:
 
 @router.post("/api/ui/test/proxmox", dependencies=[Depends(require_ui_session)])
 def test_proxmox(body: ProxmoxTestOverrides | None = None) -> dict[str, Any]:
-    from clusters import DEFAULT_CLUSTER_ID, load_pve_clusters, mirror_proxmox_from_clusters
+    from app.clusters import DEFAULT_CLUSTER_ID, load_pve_clusters, mirror_proxmox_from_clusters
 
     cfg = copy.deepcopy(load_yaml())
     cluster_id = ""
@@ -945,7 +945,7 @@ def test_proxmox(body: ProxmoxTestOverrides | None = None) -> dict[str, Any]:
 
 def _verify_saved(cfg: dict[str, Any]) -> tuple[bool, bool, bool, str, str]:
     """Return ``(overall_ok, pbs_ok, pve_ok, pbs_msg, pve_msg)``."""
-    from clusters import load_pve_clusters
+    from app.clusters import load_pve_clusters
 
     pbs_ok, pbs_msg = test_pbs_connection(cfg)
     clusters = load_pve_clusters(cfg)
@@ -1049,7 +1049,7 @@ def health_pbs_component(cfg: dict[str, Any]) -> dict[str, Any]:
 
 
 def health_proxmox_component(cfg: dict[str, Any]) -> dict[str, Any]:
-    from clusters import load_pve_clusters
+    from app.clusters import load_pve_clusters
 
     clusters = load_pve_clusters(cfg)
     if not clusters:

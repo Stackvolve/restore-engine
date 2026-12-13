@@ -4,8 +4,8 @@ from __future__ import annotations
 
 from typing import Any
 
-from plans import assurance_dashboard, evaluate_assurance_policy
-from states import PlanAssurance, PlanRunStatus
+from app.plans import assurance_dashboard, evaluate_assurance_policy
+from app.states import PlanAssurance, PlanRunStatus
 from tests.test_plans import CFG, FakeRedis
 
 
@@ -134,7 +134,7 @@ def test_assurance_hostname_mismatch_is_warning_not_fail() -> None:
 
 def test_assurance_dashboard_in_progress_overlay() -> None:
     r = FakeRedis()
-    import plans
+    from app import plans
 
     plan = plans.normalize_plan(
         {
@@ -172,7 +172,7 @@ def test_assurance_dashboard_in_progress_overlay() -> None:
 
 def test_assurance_dashboard_counts() -> None:
     r = FakeRedis()
-    import plans
+    from app import plans
 
     plans._save_entity(
         r,

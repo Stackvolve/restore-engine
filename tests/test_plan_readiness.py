@@ -5,8 +5,8 @@ from __future__ import annotations
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
-import plans
-from states import PlanVerification
+from app import plans
+from app.states import PlanVerification
 from tests.test_plans import CFG, FakeRedis
 
 

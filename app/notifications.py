@@ -9,7 +9,7 @@ from email.message import EmailMessage
 from typing import Any
 from urllib import error, request
 
-from client_errors import public_error_message, tls_client_context
+from app.client_errors import public_error_message, tls_client_context
 
 log = logging.getLogger("restore-notifications")
 

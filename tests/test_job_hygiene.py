@@ -4,8 +4,8 @@ from __future__ import annotations
 
 from datetime import datetime, timedelta, timezone
 
-from job_hygiene import apply_job_ttl, job_ttl_sec, purge_expired_scan
-from states import RestoreState
+from app.job_hygiene import apply_job_ttl, job_ttl_sec, purge_expired_scan
+from app.states import RestoreState
 from tests.test_plans import CFG, FakeRedis
 
 

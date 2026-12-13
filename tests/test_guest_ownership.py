@@ -6,7 +6,7 @@ from typing import Any
 
 import pytest
 
-from pve_client import (
+from app.pve_client import (
     GuestOwnershipError,
     MANAGED_TAG,
     batch_id_from_plan_run_id,

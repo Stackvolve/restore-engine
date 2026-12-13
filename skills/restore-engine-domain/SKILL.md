@@ -14,6 +14,8 @@ PBS → PVE restore orchestrator: FastAPI UI/API + Redis queue + worker. Apply t
 
 ## Architecture (do not invent a second queue)
 
+All modules below live in `app/` (for example `app/jobs.py`). The root `main.py` and `worker.py` are entrypoints only.
+
 | Piece | Role |
 | --- | --- |
 | `main.py` | HTTP API + static UI |

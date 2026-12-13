@@ -6,18 +6,18 @@ from typing import Any
 
 import pytest
 
-import plans
-from jobs import enqueue_restores
-from pve_client import (
+from app import plans
+from app.jobs import enqueue_restores
+from app.pve_client import (
     add_qemu_to_ha,
     ha_resource_sid,
     list_ha_resource_sids,
     qemu_in_ha,
     remove_qemu_from_ha,
 )
-from states import RestoreState
+from app.states import RestoreState
 from tests.test_plans import CFG, FakeRedis
-import worker
+from app import worker
 
 
 class _FakeHaResources:
@@ -101,7 +101,7 @@ def test_normalize_plan_add_to_ha() -> None:
 
 def test_restore_selected_request_keeps_ha_fields() -> None:
     """RE-06: ad-hoc restore-selected must not silently drop HA options."""
-    from main import RestoreSelectedRequest
+    from app.main import RestoreSelectedRequest
 
     body = RestoreSelectedRequest(
         backup_ids=["main|vm/1/2026-01-01T00:00:00Z"],
@@ -116,12 +116,12 @@ def test_restore_selected_request_keeps_ha_fields() -> None:
 def test_enqueue_stores_add_to_ha(monkeypatch: pytest.MonkeyPatch) -> None:
     r = FakeRedis()
     monkeypatch.setattr(
-        "jobs.connect_proxmox",
+        "app.jobs.connect_proxmox",
         lambda cfg, cluster_id=None: object(),
     )
-    monkeypatch.setattr("jobs.qemu_vmids_in_use_cluster", lambda _px: set())
+    monkeypatch.setattr("app.jobs.qemu_vmids_in_use_cluster", lambda _px: set())
     monkeypatch.setattr(
-        "jobs.assign_nodes_least_loaded",
+        "app.jobs.assign_nodes_least_loaded",
         lambda nodes, n, active_counts=None: [nodes[0]] * n,
     )
     rows = [

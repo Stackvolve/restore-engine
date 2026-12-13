@@ -24,7 +24,7 @@ from h2.events import (
     StreamReset,
 )
 
-from client_errors import tls_client_context
+from app.client_errors import tls_client_context
 
 try:
     import yaml

@@ -336,7 +336,9 @@ source .venv/bin/activate
 pip install -r requirements-dev.txt
 pytest
 # optional coverage:
-pytest --cov=. --cov-report=term-missing --cov-fail-under=0
+pytest --cov=app --cov-report=term-missing --cov-fail-under=0
+# the same checks as CI, in .venv-ci:
+scripts/ci-local.sh
 ```
 
 The suite is **offline** (FakeRedis + mocks) against `tests/fixtures/minimal_config.yaml` — no live PBS, Proxmox VE, or Redis required. It covers VMID allocation, archive volids, PBS parsing, auth, health/version, plans/jobs domain logic, worker `process_job` (mocked), hygiene/audit, and selected HTTP routes.

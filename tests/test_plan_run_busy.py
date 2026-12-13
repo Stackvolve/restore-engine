@@ -6,7 +6,7 @@ from typing import Any
 
 import pytest
 
-import plans
+from app import plans
 from tests.test_plans import CFG, FakeRedis
 
 

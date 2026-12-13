@@ -6,9 +6,9 @@ from typing import Any
 
 import pytest
 
-from jobs import active_restore_counts_by_node, enqueue_restores
-from pve_client import assign_nodes_least_loaded, qemu_vmids_in_use_cluster
-from states import RestoreState
+from app.jobs import active_restore_counts_by_node, enqueue_restores
+from app.pve_client import assign_nodes_least_loaded, qemu_vmids_in_use_cluster
+from app.states import RestoreState
 
 
 class _FakeResources:
@@ -45,7 +45,7 @@ def test_qemu_vmids_in_use_cluster_includes_lxc() -> None:
 
 
 def test_allocate_skips_lxc_held_vmid() -> None:
-    from pve_client import allocate_sequential_free_vmids
+    from app.pve_client import allocate_sequential_free_vmids
 
     # LXC occupies 100; next free for Normal restore must be 101+.
     used = qemu_vmids_in_use_cluster(
@@ -91,8 +91,8 @@ def test_enqueue_load_balances_across_nodes(monkeypatch: pytest.MonkeyPatch) -> 
         for i in (10, 11, 12, 13)
     ]
 
-    monkeypatch.setattr("jobs.connect_proxmox", lambda cfg, cluster_id=None: object())
-    monkeypatch.setattr("jobs.qemu_vmids_in_use_cluster", lambda prox: {3500})
+    monkeypatch.setattr("app.jobs.connect_proxmox", lambda cfg, cluster_id=None: object())
+    monkeypatch.setattr("app.jobs.qemu_vmids_in_use_cluster", lambda prox: {3500})
 
     # Seed one active job on pve1 so new work prefers pve2 first.
     r.hset(
@@ -142,8 +142,8 @@ def test_enqueue_storage_by_node(monkeypatch: pytest.MonkeyPatch) -> None:
         }
         for i in (1, 2)
     ]
-    monkeypatch.setattr("jobs.connect_proxmox", lambda cfg, cluster_id=None: object())
-    monkeypatch.setattr("jobs.qemu_vmids_in_use_cluster", lambda prox: set())
+    monkeypatch.setattr("app.jobs.connect_proxmox", lambda cfg, cluster_id=None: object())
+    monkeypatch.setattr("app.jobs.qemu_vmids_in_use_cluster", lambda prox: set())
 
     result = enqueue_restores(
         r,
@@ -162,7 +162,7 @@ def test_enqueue_storage_by_node(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 def test_normalize_location_nodes() -> None:
-    from plans import normalize_location
+    from app.plans import normalize_location
 
     loc = normalize_location(
         {"name": "DR", "node": "pve1", "nodes": ["pve2", "pve1", "pve2"], "storage": "local-lvm"}
@@ -184,7 +184,7 @@ def test_normalize_location_nodes() -> None:
 
 
 def test_resolve_storage_for_node() -> None:
-    from pve_client import resolve_storage_for_node
+    from app.pve_client import resolve_storage_for_node
 
     assert resolve_storage_for_node("a", storage_by_node={"a": "zfs"}, default_storage="lvm") == "zfs"
     assert resolve_storage_for_node("b", storage_by_node={"a": "zfs"}, default_storage="lvm") == "lvm"

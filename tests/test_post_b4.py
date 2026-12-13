@@ -7,10 +7,10 @@ from typing import Any
 
 import pytest
 
-from concurrency import reconcile_slots, release_slot, try_acquire_slot
-from jobs import enqueue_restores
-from plans import normalize_location, plans_due_for_schedule
-from pve_client import apply_network_isolation
+from app.concurrency import reconcile_slots, release_slot, try_acquire_slot
+from app.jobs import enqueue_restores
+from app.plans import normalize_location, plans_due_for_schedule
+from app.pve_client import apply_network_isolation
 
 
 CFG = {
@@ -129,7 +129,7 @@ def test_location_unlink_does_not_imply_site_isolated() -> None:
 
 
 def test_location_network_checks_from_orchestrator() -> None:
-    from plans import effective_location_http_check_url, location_network_checks_enabled
+    from app.plans import effective_location_http_check_url, location_network_checks_enabled
 
     bubble = normalize_location(
         {
@@ -169,8 +169,8 @@ def test_location_network_checks_from_orchestrator() -> None:
 
 
 def test_enqueue_stores_network_and_http(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr("jobs.connect_proxmox", lambda cfg, cluster_id=None: object())
-    monkeypatch.setattr("jobs.qemu_vmids_in_use_cluster", lambda px: set())
+    monkeypatch.setattr("app.jobs.connect_proxmox", lambda cfg, cluster_id=None: object())
+    monkeypatch.setattr("app.jobs.qemu_vmids_in_use_cluster", lambda px: set())
     r = FakeRedis()
     result = enqueue_restores(
         r,  # type: ignore[arg-type]
@@ -193,16 +193,16 @@ def test_enqueue_stores_network_and_http(monkeypatch: pytest.MonkeyPatch) -> Non
 def test_enqueue_dr_overwrite_destroys(monkeypatch: pytest.MonkeyPatch) -> None:
     destroyed: list[tuple[str, int]] = []
 
-    monkeypatch.setattr("jobs.connect_proxmox", lambda cfg, cluster_id=None: object())
-    monkeypatch.setattr("jobs.qemu_vmids_in_use_cluster", lambda px: {109})
-    monkeypatch.setattr("jobs.find_qemu_node", lambda px, vmid: "pve1")
+    monkeypatch.setattr("app.jobs.connect_proxmox", lambda cfg, cluster_id=None: object())
+    monkeypatch.setattr("app.jobs.qemu_vmids_in_use_cluster", lambda px: {109})
+    monkeypatch.setattr("app.jobs.find_qemu_node", lambda px, vmid: "pve1")
     monkeypatch.setattr(
-        "jobs.find_guest_resource",
+        "app.jobs.find_guest_resource",
         lambda px, vmid: {"type": "qemu", "node": "pve1", "vmid": int(vmid)},
     )
-    monkeypatch.setattr("jobs.qemu_is_managed_by_tool", lambda px, node, vmid: True)
+    monkeypatch.setattr("app.jobs.qemu_is_managed_by_tool", lambda px, node, vmid: True)
     monkeypatch.setattr(
-        "jobs.destroy_owned_qemu_vm",
+        "app.jobs.destroy_owned_qemu_vm",
         lambda px, node, vmid, **_kw: destroyed.append((node, int(vmid))),
     )
     r = FakeRedis()
@@ -226,13 +226,13 @@ def test_enqueue_dr_overwrite_destroys(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 def test_enqueue_dr_overwrite_refuses_foreign_vm(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr("jobs.connect_proxmox", lambda cfg, cluster_id=None: object())
-    monkeypatch.setattr("jobs.qemu_vmids_in_use_cluster", lambda px: {109})
+    monkeypatch.setattr("app.jobs.connect_proxmox", lambda cfg, cluster_id=None: object())
+    monkeypatch.setattr("app.jobs.qemu_vmids_in_use_cluster", lambda px: {109})
     monkeypatch.setattr(
-        "jobs.find_guest_resource",
+        "app.jobs.find_guest_resource",
         lambda px, vmid: {"type": "qemu", "node": "pve1", "vmid": int(vmid)},
     )
-    monkeypatch.setattr("jobs.qemu_is_managed_by_tool", lambda px, node, vmid: False)
+    monkeypatch.setattr("app.jobs.qemu_is_managed_by_tool", lambda px, node, vmid: False)
     r = FakeRedis()
     with pytest.raises(RuntimeError, match="not provisioned by restore-engine"):
         enqueue_restores(

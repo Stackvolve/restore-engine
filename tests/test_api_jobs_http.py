@@ -7,7 +7,7 @@ from typing import Any
 import pytest
 from starlette.testclient import TestClient
 
-from states import RestoreState
+from app.states import RestoreState
 from tests.test_plans import FakeRedis
 
 

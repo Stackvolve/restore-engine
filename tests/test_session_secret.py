@@ -2,7 +2,7 @@
 
 import pytest
 
-from main import _DEFAULT_SESSION_SECRET, load_session_secret, validate_session_secret
+from app.main import _DEFAULT_SESSION_SECRET, load_session_secret, validate_session_secret
 
 
 def test_validate_session_secret_rejects_missing_even_without_password():
@@ -67,7 +67,7 @@ def test_validate_session_secret_rejects_placeholder_markers(secret):
 
 
 def test_validate_ui_password_rejects_example_placeholder():
-    from main import validate_ui_password
+    from app.main import validate_ui_password
 
     with pytest.raises(RuntimeError, match="ui.password"):
         validate_ui_password({"ui": {"password": "change-me-dashboard"}})

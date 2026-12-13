@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import Any
 
-import plans
+from app import plans
 from tests.test_plans import CFG, FakeRedis
 
 
@@ -23,7 +23,7 @@ def test_resolve_tags_cached_uses_redis_and_extract(monkeypatch: Any) -> None:
         assert "vm/10" in volid
         return "tags: prod;app\n"
 
-    monkeypatch.setattr("pve_client.extract_vm_config", fake_extract)
+    monkeypatch.setattr("app.pve_client.extract_vm_config", fake_extract)
     tags, errors = plans._resolve_tags_cached(r, CFG, [row], "pve1", object())
     assert errors == {}
     assert tags[row["backup_id"]] == ["prod", "app"]

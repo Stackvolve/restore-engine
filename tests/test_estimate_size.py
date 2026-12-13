@@ -10,7 +10,7 @@ from typing import Any
 import pytest
 from starlette.testclient import TestClient
 
-from pbs_wire import _parse_fidx, usage_from_digests
+from app.pbs_wire import _parse_fidx, usage_from_digests
 
 
 def test_usage_from_digests_counts_zero_and_nonzero() -> None:
@@ -110,7 +110,7 @@ def test_estimate_size_caps_batch(
 
 
 def test_estimate_fidx_usage_cached_hits_redis(monkeypatch: pytest.MonkeyPatch) -> None:
-    from pbs_wire import estimate_fidx_usage_cached, fidx_usage_cache_key
+    from app.pbs_wire import estimate_fidx_usage_cached, fidx_usage_cache_key
 
     bid = "main/ds/root|vm/100/2026-05-01T00:00:00Z"
     key = fidx_usage_cache_key("main/ds/root", "100", 1777593600)

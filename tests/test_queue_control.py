@@ -2,9 +2,9 @@
 
 from __future__ import annotations
 
-from states import RestoreState
+from app.states import RestoreState
 from tests.test_plans import CFG, FakeRedis
-from queue_control import (
+from app.queue_control import (
     collect_job_stats,
     drain_pending_jobs,
     is_queue_paused,

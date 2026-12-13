@@ -163,7 +163,7 @@ docker compose up -d
 
 1. Re-pull base images and rebuild periodically: `docker pull python:3.12-slim-bookworm` then `docker compose build --no-cache`.
 2. The Dockerfile runs `apt-get upgrade` at build time.
-3. Upgrade pins in `requirements.txt` when PyPI CVEs matter, then rebuild.
+3. Upgrade pins in `requirements.txt` when PyPI CVEs matter (they are exact; run `scripts/ci-local.sh --image` after), then rebuild.
 4. Refresh `redis:7-alpine` when re-saving an offline bundle.
 
 ## Notes

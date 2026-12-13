@@ -7,7 +7,7 @@ from typing import Any
 import pytest
 from starlette.testclient import TestClient
 
-from metrics_collect import monitoring_config
+from app.metrics_collect import monitoring_config
 
 
 def test_monitoring_config_grafana_embed_urls() -> None:

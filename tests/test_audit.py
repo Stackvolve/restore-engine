@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import Any
 
-import audit
+from app import audit
 from tests.test_plans import FakeRedis
 
 

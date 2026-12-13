@@ -4,7 +4,7 @@ from typing import Any
 
 import pytest
 
-import pbs_client
+from app import pbs_client
 
 
 class _FakeResponse:

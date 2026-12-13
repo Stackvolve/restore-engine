@@ -4,8 +4,8 @@ from __future__ import annotations
 
 import pytest
 
-from jobs import enqueue_restores, reserved_vmids_from_jobs
-from states import RestoreState
+from app.jobs import enqueue_restores, reserved_vmids_from_jobs
+from app.states import RestoreState
 from tests.test_plans import FakeRedis
 
 
@@ -34,8 +34,8 @@ def _row(vmid: int) -> dict:
 def test_successive_pending_batches_get_distinct_vmids(monkeypatch: pytest.MonkeyPatch) -> None:
     r = FakeRedis()
     cfg = _cfg()
-    monkeypatch.setattr("jobs.connect_proxmox", lambda cfg, cluster_id=None: object())
-    monkeypatch.setattr("jobs.qemu_vmids_in_use_cluster", lambda prox: set())
+    monkeypatch.setattr("app.jobs.connect_proxmox", lambda cfg, cluster_id=None: object())
+    monkeypatch.setattr("app.jobs.qemu_vmids_in_use_cluster", lambda prox: set())
 
     first = enqueue_restores(
         r,

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from datetime import datetime, timedelta, timezone
 
-from progress_parse import compute_eta_sec, parse_restore_progress
+from app.progress_parse import compute_eta_sec, parse_restore_progress
 
 
 def test_parse_percent_and_bytes() -> None:
@@ -71,7 +71,7 @@ def test_eta_too_early() -> None:
 
 def test_parse_pbs_progress_with_zeroes() -> None:
     """Real PBS restore line: progress must not pick up zeroes=N%."""
-    from progress_parse import metrics_mapping_from_tick
+    from app.progress_parse import metrics_mapping_from_tick
 
     line = (
         "progress 55% (read 26575110144 bytes, zeroes = 82% (21961375744 bytes), "
@@ -105,7 +105,7 @@ def test_all_zeroes_image_network_near_zero() -> None:
     line = "progress 72% (read 775946240 bytes, zeroes = 100% (775946240 bytes), duration 5 sec)"
     parsed = parse_restore_progress([line])
     assert parsed.network_bytes_done == 0
-    from progress_parse import metrics_mapping_from_tick
+    from app.progress_parse import metrics_mapping_from_tick
 
     mapping = metrics_mapping_from_tick(
         parsed=parsed,
@@ -119,7 +119,7 @@ def test_all_zeroes_image_network_near_zero() -> None:
 
 
 def test_estimate_network_from_backup_size() -> None:
-    from progress_parse import estimate_network_bytes_done, estimate_network_speed_bps, metrics_mapping_from_tick, ParsedProgress
+    from app.progress_parse import estimate_network_bytes_done, estimate_network_speed_bps, metrics_mapping_from_tick, ParsedProgress
 
     assert estimate_network_bytes_done(
         backup_size_bytes=1000, percent=25.0, bytes_done=None, bytes_total=None
@@ -166,7 +166,7 @@ def test_estimate_network_from_backup_size() -> None:
 
 def test_parse_live_restore_gib() -> None:
     """Live-restore QEMU block-job lines use GiB + (percent%), not PBS progress/zeroes."""
-    from progress_parse import metrics_mapping_from_tick
+    from app.progress_parse import metrics_mapping_from_tick
 
     line = "restore-drive-scsi0: transferred 24.2 GiB of 45.0 GiB (53.86%) in 4m 14s"
     parsed = parse_restore_progress([line])

@@ -5,7 +5,7 @@ from typing import Any
 import pytest
 from starlette.testclient import TestClient
 
-from pve_client import parse_tags
+from app.pve_client import parse_tags
 
 
 # ---- pure helpers -----------------------------------------------------------

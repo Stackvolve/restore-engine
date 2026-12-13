@@ -39,6 +39,6 @@ def test_login_and_credentials_roundtrip(client: TestClient) -> None:
 
 
 def main_secret_mask() -> str:
-    import ui
+    from app import ui
 
     return ui.MASK

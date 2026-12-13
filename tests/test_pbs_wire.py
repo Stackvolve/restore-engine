@@ -5,8 +5,8 @@ from __future__ import annotations
 import hashlib
 import struct
 
-from pbs_wire import _parse_fidx, parse_job_backup_ref
-from progress_parse import ParsedProgress, metrics_mapping_from_tick
+from app.pbs_wire import _parse_fidx, parse_job_backup_ref
+from app.progress_parse import ParsedProgress, metrics_mapping_from_tick
 from datetime import datetime, timedelta, timezone
 
 
@@ -38,7 +38,7 @@ def test_metrics_apply_wire_compression_ratio() -> None:
         "progress 55% (read 26575110144 bytes, zeroes = 82% (21961375744 bytes), "
         "duration 202 sec)"
     )
-    from progress_parse import parse_restore_progress
+    from app.progress_parse import parse_restore_progress
 
     parsed = parse_restore_progress([line])
     useful = 26575110144 - 21961375744
@@ -61,7 +61,7 @@ def test_metrics_apply_wire_compression_ratio() -> None:
 
 def test_live_restore_uses_sparsity_not_backup_size() -> None:
     """Live-restore has no zeroes=; PBS archive size ≈ virtual size so density fails."""
-    from progress_parse import parse_restore_progress
+    from app.progress_parse import parse_restore_progress
 
     line = "restore-drive-scsi0: transferred 22.8 GiB of 45.0 GiB (50.62%) in 3m 34s"
     parsed = parse_restore_progress([line])

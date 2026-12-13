@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import pytest
 
-from jobs import (
+from app.jobs import (
     enqueue_largest_first_enabled,
     enqueue_restores,
     sort_rows_largest_first,
@@ -88,8 +88,8 @@ def test_enqueue_rpush_order_largest_first(monkeypatch: pytest.MonkeyPatch) -> N
         _row(102, 900),
         _row(103, 400),
     ]
-    monkeypatch.setattr("jobs.connect_proxmox", lambda cfg, cluster_id=None: object())
-    monkeypatch.setattr("jobs.qemu_vmids_in_use_cluster", lambda prox: set())
+    monkeypatch.setattr("app.jobs.connect_proxmox", lambda cfg, cluster_id=None: object())
+    monkeypatch.setattr("app.jobs.qemu_vmids_in_use_cluster", lambda prox: set())
 
     result = enqueue_restores(
         r,
@@ -125,8 +125,8 @@ def test_enqueue_preserves_call_order_when_disabled(monkeypatch: pytest.MonkeyPa
         _row(102, 900),
         _row(103, 400),
     ]
-    monkeypatch.setattr("jobs.connect_proxmox", lambda cfg, cluster_id=None: object())
-    monkeypatch.setattr("jobs.qemu_vmids_in_use_cluster", lambda prox: set())
+    monkeypatch.setattr("app.jobs.connect_proxmox", lambda cfg, cluster_id=None: object())
+    monkeypatch.setattr("app.jobs.qemu_vmids_in_use_cluster", lambda prox: set())
 
     result = enqueue_restores(
         r,

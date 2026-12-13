@@ -7,9 +7,9 @@ from typing import Any
 import pytest
 from starlette.testclient import TestClient
 
-from states import PlanRunStatus, PlanVerification
+from app.states import PlanRunStatus, PlanVerification
 from tests.test_plans import FakeRedis
-import plans as plans_module
+from app import plans as plans_module
 
 
 def client(main_module: Any) -> TestClient:

@@ -4,8 +4,8 @@ from __future__ import annotations
 
 import pytest
 
-from job_hygiene import filter_jobs, job_matches_query
-from ui import normalize_ui_timezone, view_ui
+from app.job_hygiene import filter_jobs, job_matches_query
+from app.ui import normalize_ui_timezone, view_ui
 
 
 def test_job_matches_query_by_name_and_vmid() -> None:

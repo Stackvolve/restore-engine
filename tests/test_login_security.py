@@ -10,7 +10,7 @@ import pytest
 import yaml
 from starlette.testclient import TestClient
 
-from login_security import LoginThrottle, check_dashboard_password, hash_password, is_password_hash, verify_password
+from app.login_security import LoginThrottle, check_dashboard_password, hash_password, is_password_hash, verify_password
 
 
 def test_hash_roundtrip_and_salted() -> None:
@@ -93,7 +93,7 @@ def test_login_with_password_hash(
 
 
 def test_validate_ui_password_rejects_malformed_hash() -> None:
-    from main import validate_ui_password
+    from app.main import validate_ui_password
 
     with pytest.raises(RuntimeError, match="password_hash"):
         validate_ui_password({"ui": {"password_hash": "not-a-hash"}})
@@ -101,7 +101,7 @@ def test_validate_ui_password_rejects_malformed_hash() -> None:
 
 
 def test_secure_cookie_option() -> None:
-    from main import session_cookie_secure
+    from app.main import session_cookie_secure
 
     assert session_cookie_secure({"ui": {"secure_cookie": True}}) is True
     assert session_cookie_secure({"ui": {}}) is False

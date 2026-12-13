@@ -27,3 +27,5 @@ restore-engine-offline*.tar.gz
 
 # local Cursor plan drafts (not product docs)
 .cursor/plans/
+.venv-ci/
+dist/

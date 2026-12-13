@@ -36,5 +36,5 @@ jobs:
       - name: pip-audit (advisory)
         continue-on-error: true
         run: |
-          pip install pip-audit
+          pip install pip-audit==2.9.0
           pip-audit -r requirements.txt

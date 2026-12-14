@@ -345,7 +345,7 @@ The suite is **offline** (FakeRedis + mocks) against `tests/fixtures/minimal_con
 
 **Feature vs test gaps:** see **[docs/gap-analysis.md](docs/gap-analysis.md)**.
 
-**Safety/security code review (2026-11-14):** see **[findings, reproduction evidence, and recommended fixes](docs/code-review-2026-11-14.md)**. The review records five high-priority issues and one medium-priority API defect; fixes are not included in the report.
+**Safety/security code review (2026-11-14):** see **[findings, reproduction evidence, and fixes](docs/code-review-2026-11-14.md)**. All six findings (five high-priority, one medium) were fixed in v0.4.0 (commit `bd4cbbf`), each with a regression test.
 
 Contributing and security: **[CONTRIBUTING.md](CONTRIBUTING.md)**, **[SECURITY.md](SECURITY.md)**.
 

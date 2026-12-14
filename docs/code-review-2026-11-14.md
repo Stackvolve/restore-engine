@@ -1,11 +1,15 @@
 # Code review — 2026-11-14
 
+> **Status: all six findings are fixed** in commit `bd4cbbf` (2026-11-15), released
+> in **v0.4.0**. Each fix has a regression test (search `tests/` for RE-01…RE-06).
+> The sections below describe the issues as found on 2026-11-14.
+
 ## Summary
 
 The project has a solid functional foundation, but this review identified **five
 high-priority safety/security issues and one medium-priority API defect** to
-address before production use. All findings below are **open as of this review**;
-this document does not implement fixes.
+address before production use. At the time of review all findings were open; they
+were fixed afterwards (see the status table).
 
 | ID | Priority | Finding | Status |
 | --- | --- | --- | --- |
@@ -16,7 +20,7 @@ this document does not implement fixes.
 | RE-05 | High | Worker advancement can finalize a plan while startup is still enqueueing | Fixed |
 | RE-06 | Medium | Ad-hoc restore requests silently discard HA options | Fixed |
 
-Remediation landed after this review (see git history / tests tagged RE-01…RE-06).
+Remediation landed in commit `bd4cbbf` and shipped in v0.4.0 (tests tagged RE-01…RE-06).
 `ui.session_secret` is now **required** at startup for all deployments (including
 token-only). Update existing configs that omitted it before upgrading.
 

@@ -1,4 +1,4 @@
-"""Enqueue restore jobs into Redis (shared by API and worker plan advancement)."""
+"""Create restore jobs and put them on the Redis queue (shared by API and worker plan advancement)."""
 
 from __future__ import annotations
 
@@ -9,6 +9,7 @@ from typing import Any
 
 import redis
 
+from app import jobstore
 from app.pve_client import (
     allocate_sequential_free_vmids,
     archive_path,
@@ -26,10 +27,6 @@ from app.states import RestoreState
 
 def utc_now_iso() -> str:
     return datetime.now(timezone.utc).isoformat()
-
-
-def job_key(cfg: dict[str, Any], job_id: str) -> str:
-    return f"{cfg['redis']['job_key_prefix']}{job_id}"
 
 
 def _row_schedule_bytes(row: dict[str, Any]) -> int:
@@ -68,18 +65,10 @@ def enqueue_largest_first_enabled(cfg: dict[str, Any]) -> bool:
     return bool(worker.get("enqueue_largest_first"))
 
 
-def active_restore_counts_by_node(r: redis.Redis, cfg: dict[str, Any]) -> dict[str, int]:
+def active_restore_counts_by_node(r: Any, cfg: dict[str, Any]) -> dict[str, int]:
     """Count PENDING/RESTORING jobs per target node (for load-balanced placement)."""
-    prefix = cfg["redis"]["job_key_prefix"]
-    suffix = cfg["redis"]["job_log_suffix"]
     counts: dict[str, int] = {}
-    for key in r.scan_iter(f"{prefix}*", count=200):
-        if key.endswith(suffix):
-            continue
-        data = r.hgetall(key) or {}
-        state = data.get("state") or ""
-        if state not in {RestoreState.PENDING.value, RestoreState.RESTORING.value}:
-            continue
+    for data in jobstore.list_jobs(cfg, states=jobstore.ACTIVE_STATES):
         node = (data.get("proxmox_node") or "").strip()
         if not node:
             continue
@@ -88,7 +77,7 @@ def active_restore_counts_by_node(r: redis.Redis, cfg: dict[str, Any]) -> dict[s
 
 
 def reserved_vmids_from_jobs(
-    r: redis.Redis,
+    r: Any,
     cfg: dict[str, Any],
     *,
     cluster_id: str = "",
@@ -97,16 +86,8 @@ def reserved_vmids_from_jobs(
     from app.clusters import DEFAULT_CLUSTER_ID
 
     want = (cluster_id or "").strip() or DEFAULT_CLUSTER_ID
-    prefix = cfg["redis"]["job_key_prefix"]
-    suffix = cfg["redis"]["job_log_suffix"]
     reserved: set[int] = set()
-    for key in r.scan_iter(f"{prefix}*", count=200):
-        if key.endswith(suffix):
-            continue
-        data = r.hgetall(key) or {}
-        state = data.get("state") or ""
-        if state not in {RestoreState.PENDING.value, RestoreState.RESTORING.value}:
-            continue
+    for data in jobstore.list_jobs(cfg, states=jobstore.ACTIVE_STATES):
         job_cluster = (data.get("pve_cluster_id") or "").strip() or DEFAULT_CLUSTER_ID
         if job_cluster != want:
             continue
@@ -438,7 +419,8 @@ def _enqueue_restores_locked(
             "plan_group_index": "" if plan_group_index is None else str(plan_group_index),
             "pve_cluster_id": resolved_cluster_id,
         }
-        r.hset(job_key(cfg, job_id), mapping=mapping)
+        # Store first, then queue: a worker never pops an id it cannot read.
+        jobstore.create(cfg, job_id, mapping)
         r.rpush(cfg["redis"]["queue_key"], job_id)
         job_ids.append(job_id)
 

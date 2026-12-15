@@ -109,7 +109,7 @@ Lab Netdata install script: `deploy/observability/install-netdata-pve.sh`. Full 
 
 ## Record store (SQLite or Postgres)
 
-Records move from Redis into a SQL database. In SQL now: the **audit log**, **reports**, **plans**, inventory **groups**, **locations**, **plan runs** and **cleanup progress**. Jobs follow; until then Redis holds jobs, the queue and short-lived locks and caches.
+Records live in a SQL database: restore **jobs** and their logs, the **audit log**, **reports**, **plans**, inventory **groups**, **locations**, **plan runs** and **cleanup progress**. Redis holds only the job queue and coordination: the pause flag, the worker heartbeat, short-lived locks and the tag cache. If Redis loses its data, the worker puts waiting jobs back on the queue.
 
 Pick the database when you deploy:
 
@@ -121,13 +121,22 @@ The api and the worker apply schema migrations when they start. If the database 
 
 **Upgrading from 0.4.x.** On the first start, the api (or the worker) copies those records from Redis into the database, once per kind; the Redis keys are left in place. If Redis is unreachable then, the copy is retried at the next start. To run it by hand: `docker compose exec api python -m app.db import-redis`. `python -m app.db status` shows the database, its schema revision and what was imported.
 
-**Backups.** SQLite: back up the `restore-data` volume (stop the api and worker, or use `sqlite3 restore-engine.db ".backup copy.db"`). Postgres: `pg_dump`. Keep backing up Redis too until jobs have moved.
+Jobs still running when you stop 0.4.x for the upgrade are handled as interrupted jobs (see **Worker restarts** below) when the new worker starts.
+
+**Backups.** SQLite: back up the `restore-data` volume (stop the api and worker, or use `sqlite3 restore-engine.db ".backup copy.db"`). Postgres: `pg_dump`. Redis no longer holds records to back up.
 
 ## Redis durability and workers
 
-Compose mounts a named volume **`redis-data`** on the bundled Redis service and enables AOF (`--appendonly yes`) so jobs and the queue survive container restarts.
+Compose mounts a named volume **`redis-data`** on the bundled Redis service and enables AOF (`--appendonly yes`) so the queue survives container restarts.
 
-**Run one or more workers safely.** Concurrent restore slots are counted in Redis (`restore:concurrency:slots`), so multiple worker replicas share the same `worker.max_concurrent_restores` cap. Prefer a single worker unless you intentionally scale out; the Compose worker healthcheck watches the Redis heartbeat key.
+**Run one or more workers safely.** A worker *claims* a job in the database before it runs it and renews the claim while it is alive. A restore slot is a live claim on an unfinished job, so every worker replica shares the same `worker.max_concurrent_restores` cap, and a finished or crashed job frees its slot by itself. Prefer a single worker unless you intentionally scale out; the Compose worker healthcheck watches the Redis heartbeat key.
+
+**Worker restarts.** A claim lapses `worker.claim_lease_sec` seconds (default 90) after its worker stops. At start and every 30 seconds, a worker looks for lapsed claims and handles each job by `worker.on_restart`:
+
+- `resume` (default): a job that had not started goes back on the queue; a job whose Proxmox restore task was already running is followed again to the end, then finishes its post-restore steps; anything else (stopped while submitting the restore, or during power-on, guest agent, HTTP check or HA steps) is marked failed with a message naming the VMID and node to check.
+- `fail`: every interrupted job is marked failed with that message.
+
+In both modes, waiting jobs that are missing from the Redis queue for more than a minute are put back on it.
 
 **Enqueue order.** By default (`worker.enqueue_largest_first: true`), each enqueue batch (UI restore-selected / tag-group, or one plan group) is sorted **largest-first** using `nonzero_bytes` when present else PBS `size_bytes`, so concurrency slots finish sooner. Plan **groups** remain sequential barriers. Set `enqueue_largest_first: false` for legacy call/VMID order. Normal-mode sequential VMIDs from `vmid_start` follow this size order within the batch.
 

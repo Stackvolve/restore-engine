@@ -10,6 +10,7 @@ from starlette.testclient import TestClient
 from app.states import PlanRunStatus, PlanVerification
 from tests.test_plans import FakeRedis
 from app import plans as plans_module
+from app import jobstore
 
 
 def client(main_module: Any) -> TestClient:
@@ -59,7 +60,7 @@ def _create_plan_via_api(c: TestClient) -> dict[str, Any]:
 def test_plans_check_run_cancel(
     main_module: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    r = _wire_redis(main_module, monkeypatch)
+    _wire_redis(main_module, monkeypatch)
     c = client(main_module)
     _login(c)
     plan = _create_plan_via_api(c)
@@ -124,10 +125,10 @@ def test_plans_check_run_cancel(
             "updated_at": "2026-08-26T00:00:00+00:00",
         }
         plans_module.save_plan_run(r_in, cfg, run)
-        prefix = cfg["redis"]["job_key_prefix"]
-        r_in.hset(
-            f"{prefix}job-pending-1",
-            mapping={
+        jobstore.create(
+            cfg,
+            "job-pending-1",
+            {
                 "job_id": "job-pending-1",
                 "state": "PENDING",
                 "backup_id": backup_row["backup_id"],
@@ -169,5 +170,5 @@ def test_plans_check_run_cancel(
     cancel_res = c.post("/api/plan-runs/run-http-1/cancel")
     assert cancel_res.status_code == 200, cancel_res.text
     assert cancel_res.json()["status"] == PlanRunStatus.CANCELLED.value
-    job = r.hgetall(f"{main_module.load_config()['redis']['job_key_prefix']}job-pending-1")
+    job = jobstore.get(main_module.load_config(), "job-pending-1")
     assert job["state"] == "CANCELLED"

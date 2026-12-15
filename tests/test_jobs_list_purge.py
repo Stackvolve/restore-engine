@@ -7,16 +7,17 @@ from datetime import datetime, timedelta, timezone
 from app.job_hygiene import collect_jobs, paginate, purge_terminal_jobs
 from app.states import RestoreState
 from tests.test_plans import CFG, FakeRedis
+from app import jobstore
 
 
 def test_collect_jobs_newest_first() -> None:
     r = FakeRedis()
-    prefix = CFG["redis"]["job_key_prefix"]
     older = (datetime.now(timezone.utc) - timedelta(hours=2)).isoformat()
     newer = datetime.now(timezone.utc).isoformat()
-    r.hset(
-        f"{prefix}old",
-        mapping={
+    jobstore.create(
+        CFG,
+        "old",
+        {
             "job_id": "old",
             "state": RestoreState.COMPLETED.value,
             "created_at": older,
@@ -24,9 +25,10 @@ def test_collect_jobs_newest_first() -> None:
             "vm_name": "old-vm",
         },
     )
-    r.hset(
-        f"{prefix}new",
-        mapping={
+    jobstore.create(
+        CFG,
+        "new",
+        {
             "job_id": "new",
             "state": RestoreState.COMPLETED.value,
             "created_at": newer,
@@ -44,24 +46,14 @@ def test_collect_jobs_newest_first() -> None:
 
 def test_purge_terminal_keeps_active() -> None:
     r = FakeRedis()
-    prefix = CFG["redis"]["job_key_prefix"]
-    suffix = CFG["redis"]["job_log_suffix"]
     now = datetime.now(timezone.utc).isoformat()
-    r.hset(
-        f"{prefix}done",
-        mapping={"job_id": "done", "state": RestoreState.COMPLETED.value, "updated_at": now},
-    )
-    r.rpush(f"{prefix}done{suffix}", '{"m":1}')
-    r.hset(
-        f"{prefix}run",
-        mapping={"job_id": "run", "state": RestoreState.RESTORING.value, "updated_at": now},
-    )
-    r.hset(
-        f"{prefix}pend",
-        mapping={"job_id": "pend", "state": RestoreState.PENDING.value, "updated_at": now},
-    )
+    jobstore.create(CFG, "done", {"job_id": "done", "state": RestoreState.COMPLETED.value, "updated_at": now})
+    jobstore.append_log(CFG, "done", {"m": 1})
+    jobstore.create(CFG, "run", {"job_id": "run", "state": RestoreState.RESTORING.value, "updated_at": now})
+    jobstore.create(CFG, "pend", {"job_id": "pend", "state": RestoreState.PENDING.value, "updated_at": now})
     result = purge_terminal_jobs(r, CFG)
     assert result["deleted"] == 1
-    assert r.hgetall(f"{prefix}done") == {}
-    assert r.hgetall(f"{prefix}run")["job_id"] == "run"
-    assert r.hgetall(f"{prefix}pend")["job_id"] == "pend"
+    assert jobstore.get(CFG, "done") == {}
+    assert jobstore.read_log(CFG, "done") == []
+    assert jobstore.get(CFG, "run")["job_id"] == "run"
+    assert jobstore.get(CFG, "pend")["job_id"] == "pend"

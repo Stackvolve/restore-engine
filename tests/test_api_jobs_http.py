@@ -9,6 +9,7 @@ from starlette.testclient import TestClient
 
 from app.states import RestoreState
 from tests.test_plans import FakeRedis
+from app import jobstore
 
 
 def client(main_module: Any) -> TestClient:
@@ -41,10 +42,10 @@ def test_restore_selected_get_stats_stop(
 
     def fake_enqueue(r_in: Any, cfg: Any, rows: list, **_k: Any) -> dict[str, Any]:
         job_id = "http-job-1"
-        prefix = cfg["redis"]["job_key_prefix"]
-        r_in.hset(
-            f"{prefix}{job_id}",
-            mapping={
+        jobstore.create(
+            cfg,
+            job_id,
+            {
                 "job_id": job_id,
                 "state": RestoreState.PENDING.value,
                 "backup_id": rows[0]["backup_id"],
@@ -63,10 +64,7 @@ def test_restore_selected_get_stats_stop(
             },
         )
         r_in.rpush(cfg["redis"]["queue_key"], job_id)
-        r_in.rpush(
-            f"{prefix}{job_id}{cfg['redis']['job_log_suffix']}",
-            '{"ts":"t","level":"INFO","stage":"PENDING","message":"queued"}',
-        )
+        jobstore.append_log(cfg, job_id, {"ts": "t", "level": "INFO", "stage": "PENDING", "message": "queued"})
         return {
             "enqueued": 1,
             "job_ids": [job_id],
@@ -112,6 +110,4 @@ def test_restore_selected_get_stats_stop(
     stop = c.post(f"/api/jobs/{job_id}/stop")
     assert stop.status_code == 200, stop.text
     assert stop.json()["state"] == RestoreState.CANCELLED.value
-    assert r.hgetall(f"{main_module.load_config()['redis']['job_key_prefix']}{job_id}")[
-        "cancel_requested"
-    ] == "1"
+    assert jobstore.get(main_module.load_config(), job_id)["cancel_requested"] == "1"

@@ -56,7 +56,12 @@ worker:
   enqueue_largest_first: true
   plan_check_interval_sec: 86400
   report_retain: 20
+  # Keep finished jobs this long (seconds; 0 = keep).
   job_ttl_sec: 1209600
+  # After a worker restart: resume (re-queue or follow running restores) or fail.
+  on_restart: resume
+  # A stopped worker's jobs count as interrupted after this many seconds.
+  claim_lease_sec: 90
   audit_retain: 2000
   require_verified_to_run: false
   qga_wait_sec_default: 120

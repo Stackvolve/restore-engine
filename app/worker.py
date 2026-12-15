@@ -1,13 +1,14 @@
-"""Redis-driven restore worker: PBS archive -> Proxmox VE restore."""
+"""Restore worker: takes jobs from the Redis queue and runs PBS archive -> Proxmox VE restores."""
 
 from __future__ import annotations
 
-import json
 import logging
 import os
+import socket
 import sys
 import threading
 import time
+import uuid
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -37,7 +38,8 @@ from app.pbs_wire import estimate_wire_compression_for_job
 from app.queue_control import is_queue_paused
 from app.states import RestoreState
 from app import plans as plans_module
-from app.jobs import enqueue_restores, job_key as redis_job_key
+from app import jobstore
+from app.jobs import enqueue_restores
 
 
 _cfg_path_override = (os.environ.get("RESTORE_ENGINE_CONFIG") or "").strip()
@@ -55,13 +57,15 @@ logging.basicConfig(
 log = logging.getLogger("restore-worker")
 
 
+# Where a running job is, for restart recovery (job field ``phase``).
+PHASE_SUBMIT = "submit"
+PHASE_RESTORE_TASK = "restore_task"
+PHASE_POST_RESTORE = "post_restore"
+
+
 def load_config() -> dict[str, Any]:
     with CONFIG_PATH.open(encoding="utf-8") as f:
         return yaml.safe_load(f)
-
-
-def job_log_key(cfg: dict[str, Any], job_id: str) -> str:
-    return f"{redis_job_key(cfg, job_id)}{cfg['redis']['job_log_suffix']}"
 
 
 def utc_now_iso() -> str:
@@ -82,7 +86,7 @@ def append_log(
         "stage": stage,
         "message": message,
     }
-    r.rpush(job_log_key(cfg, job_id), json.dumps(payload))
+    jobstore.append_log(cfg, job_id, payload)
 
 
 def note_pve_task_warnings(
@@ -114,17 +118,12 @@ def set_state(r: redis.Redis, cfg: dict[str, Any], job_id: str, state: RestoreSt
     mapping = {"state": state.value, "updated_at": utc_now_iso(), **extra}
     if state in {RestoreState.COMPLETED, RestoreState.FAILED, RestoreState.CANCELLED}:
         mapping.setdefault("finished_at", utc_now_iso())
-    r.hset(redis_job_key(cfg, job_id), mapping=mapping)
-    try:
-        from app.job_hygiene import apply_job_ttl
-
-        apply_job_ttl(r, cfg, job_id, state=state.value)
-    except Exception:
-        pass
+    # A finished job starts its retention period (worker.job_ttl_sec) here.
+    jobstore.update_fields(cfg, job_id, mapping)
 
 
 def cancel_requested(r: redis.Redis, cfg: dict[str, Any], job_id: str) -> bool:
-    return r.hget(redis_job_key(cfg, job_id), "cancel_requested") == "1"
+    return jobstore.get_field(cfg, job_id, "cancel_requested") == "1"
 
 
 def mark_cancelled(r: redis.Redis, cfg: dict[str, Any], job_id: str) -> None:
@@ -140,11 +139,22 @@ def task_timeout_sec(cfg: dict[str, Any]) -> float:
         return 0.0
 
 
-def process_job(r: redis.Redis, cfg: dict[str, Any], job_id: str) -> None:
-    key = redis_job_key(cfg, job_id)
-    data = r.hgetall(key)
+def process_job(r: redis.Redis, cfg: dict[str, Any], job_id: str, *, resume: bool = False) -> None:
+    """Run one restore job.
+
+    ``resume``: the job was interrupted by a worker restart while its Proxmox
+    restore task was running (phase ``restore_task``). Follow that task to the
+    end instead of submitting a new restore, then do the post-restore steps.
+    """
+    data = jobstore.get(cfg, job_id)
     if not data:
         return
+    resume_upid = (data.get("pve_upid") or "").strip() if resume else ""
+    if resume and (not resume_upid or data.get("phase") != PHASE_RESTORE_TASK):
+        raise RuntimeError(
+            f"Cannot resume job {job_id}: no running Proxmox restore task was recorded; "
+            f"check VMID {data.get('proxmox_vmid') or '?'} in Proxmox"
+        )
     if cancel_requested(r, cfg, job_id):
         mark_cancelled(r, cfg, job_id)
         return
@@ -165,59 +175,73 @@ def process_job(r: redis.Redis, cfg: dict[str, Any], job_id: str) -> None:
     if not archive:
         raise RuntimeError(f"Job {job_id} has no archive volid stored")
 
-    set_state(r, cfg, job_id, RestoreState.RESTORING, progress="5")
-    append_log(
-        r,
-        cfg,
-        job_id,
-        "INFO",
-        "RESTORING",
-        f"Submitting {restore_mode} restore for {backup_id} -> VMID {target_vmid}"
-        f" (unique={int(unique)}, force={int(force)}, live={int(live_restore)})",
-    )
-
     wire_ratio: float | None = None
     disk_sparsity: float | None = None
-    try:
-        sample_n = int((cfg.get("worker") or {}).get("wire_sample_chunks", 24))
-    except (TypeError, ValueError):
-        sample_n = 24
-    est = estimate_wire_compression_for_job(cfg, backup_id, sample_size=max(4, sample_n))
-    if est is not None:
-        wire_ratio = float(est.ratio)
-        disk_sparsity = float(est.sparsity_ratio)
-        r.hset(
-            key,
-            mapping={
-                "wire_compression_ratio": f"{wire_ratio:.6f}",
-                "wire_sample_chunks": str(est.samples),
-                "disk_sparsity_ratio": f"{disk_sparsity:.6f}",
-                "disk_nonzero_chunks": str(est.nonzero_positions),
-                "disk_total_chunks": str(est.total_positions),
-                "updated_at": utc_now_iso(),
-            },
-        )
-        append_log(
-            r,
-            cfg,
-            job_id,
-            "INFO",
-            "RESTORING",
-            (
-                f"Wire sample ≈ compression {wire_ratio:.2f}, sparsity {disk_sparsity:.2f} "
-                f"({est.nonzero_positions}/{est.total_positions} non-zero chunks, "
-                f"{est.samples} sampled)"
-            ),
-        )
-    else:
+    if resume_upid:
         append_log(
             r,
             cfg,
             job_id,
             "WARN",
             "RESTORING",
-            "Wire compression sample unavailable; showing logical non-zero rates",
+            f"Worker restarted; following PVE task {resume_upid} for VMID {target_vmid} again",
         )
+        wire_ratio = safe_float(data.get("wire_compression_ratio"), 0.0) or None
+        disk_sparsity = safe_float(data.get("disk_sparsity_ratio"), 0.0) or None
+    else:
+        set_state(r, cfg, job_id, RestoreState.RESTORING, progress="5", phase=PHASE_SUBMIT)
+        append_log(
+            r,
+            cfg,
+            job_id,
+            "INFO",
+            "RESTORING",
+            f"Submitting {restore_mode} restore for {backup_id} -> VMID {target_vmid}"
+            f" (unique={int(unique)}, force={int(force)}, live={int(live_restore)})",
+        )
+    # A resumed job keeps the wire sample it took before the restart.
+    if not resume_upid:
+        try:
+            sample_n = int((cfg.get("worker") or {}).get("wire_sample_chunks", 24))
+        except (TypeError, ValueError):
+            sample_n = 24
+        est = estimate_wire_compression_for_job(cfg, backup_id, sample_size=max(4, sample_n))
+        if est is not None:
+            wire_ratio = float(est.ratio)
+            disk_sparsity = float(est.sparsity_ratio)
+            jobstore.update_fields(
+                cfg,
+                job_id,
+                {
+                    "wire_compression_ratio": f"{wire_ratio:.6f}",
+                    "wire_sample_chunks": str(est.samples),
+                    "disk_sparsity_ratio": f"{disk_sparsity:.6f}",
+                    "disk_nonzero_chunks": str(est.nonzero_positions),
+                    "disk_total_chunks": str(est.total_positions),
+                    "updated_at": utc_now_iso(),
+                },
+            )
+            append_log(
+                r,
+                cfg,
+                job_id,
+                "INFO",
+                "RESTORING",
+                (
+                    f"Wire sample ≈ compression {wire_ratio:.2f}, sparsity {disk_sparsity:.2f} "
+                    f"({est.nonzero_positions}/{est.total_positions} non-zero chunks, "
+                    f"{est.samples} sampled)"
+                ),
+            )
+        else:
+            append_log(
+                r,
+                cfg,
+                job_id,
+                "WARN",
+                "RESTORING",
+                "Wire compression sample unavailable; showing logical non-zero rates",
+            )
 
     from app.clusters import DEFAULT_CLUSTER_ID, default_pve_cluster_id
 
@@ -225,29 +249,35 @@ def process_job(r: redis.Redis, cfg: dict[str, Any], job_id: str) -> None:
     if not job_cluster_id:
         job_cluster_id = DEFAULT_CLUSTER_ID
     proxmox = connect_proxmox(cfg, cluster_id=job_cluster_id)
-    upid = submit_restore(
-        proxmox,
-        node=node,
-        target_vmid=target_vmid,
-        archive=archive,
-        target_storage=target_storage,
-        live_restore=live_restore,
-        bwlimit=bwlimit,
-        unique=unique,
-        force=force,
-    )
-    started = utc_now_iso()
-    r.hset(
-        key,
-        mapping={
-            "pve_upid": upid,
-            "progress": "15",
-            "restore_started_at": started,
-            "updated_at": started,
-            "progress_samples": "0",
-        },
-    )
-    append_log(r, cfg, job_id, "INFO", "RESTORING", f"PVE task started: {upid}")
+    if resume_upid:
+        upid = resume_upid
+        started = data.get("restore_started_at") or utc_now_iso()
+    else:
+        upid = submit_restore(
+            proxmox,
+            node=node,
+            target_vmid=target_vmid,
+            archive=archive,
+            target_storage=target_storage,
+            live_restore=live_restore,
+            bwlimit=bwlimit,
+            unique=unique,
+            force=force,
+        )
+        started = utc_now_iso()
+        jobstore.update_fields(
+            cfg,
+            job_id,
+            {
+                "pve_upid": upid,
+                "phase": PHASE_RESTORE_TASK,
+                "progress": "15",
+                "restore_started_at": started,
+                "updated_at": started,
+                "progress_samples": "0",
+            },
+        )
+        append_log(r, cfg, job_id, "INFO", "RESTORING", f"PVE task started: {upid}")
 
     poll = float((cfg.get("worker") or {}).get("task_poll_interval_sec", 3))
     task_timeout = task_timeout_sec(cfg)
@@ -292,7 +322,7 @@ def process_job(r: redis.Redis, cfg: dict[str, Any], job_id: str) -> None:
             tick_state["prev_network_speed"] = safe_float(mapping["network_speed_bps"], 0.0)
         mapping["progress_samples"] = str(tick_state["samples"])
         mapping["updated_at"] = utc_now_iso()
-        r.hset(key, mapping=mapping)
+        jobstore.update_fields(cfg, job_id, mapping)
 
     try:
         restore_status = wait_for_task(
@@ -305,6 +335,8 @@ def process_job(r: redis.Redis, cfg: dict[str, Any], job_id: str) -> None:
             on_tick=on_tick,
         )
         note_pve_task_warnings(r, cfg, job_id, restore_status, what="PVE restore task")
+        # Past this point a restart cannot safely redo the job; recovery fails it instead.
+        jobstore.update_fields(cfg, job_id, {"phase": PHASE_POST_RESTORE, "updated_at": utc_now_iso()})
     except TaskCancelled:
         mark_cancelled(r, cfg, job_id)
         append_log(r, cfg, job_id, "INFO", "CANCELLED", f"PVE restore task {upid} stopped")
@@ -339,7 +371,7 @@ def process_job(r: redis.Redis, cfg: dict[str, Any], job_id: str) -> None:
                 derived = batch_id_from_plan_run_id(plan_run_id)
                 if derived:
                     stamp_fields["batch_id"] = derived
-            r.hset(key, mapping=stamp_fields)
+            jobstore.update_fields(cfg, job_id, stamp_fields)
             append_log(
                 r,
                 cfg,
@@ -363,7 +395,7 @@ def process_job(r: redis.Redis, cfg: dict[str, Any], job_id: str) -> None:
             )
             time.sleep(min(2.0 * attempt, 5.0))
     if stamp_err is not None:
-        r.hset(key, mapping={"managed_marked": "0", "updated_at": utc_now_iso()})
+        jobstore.update_fields(cfg, job_id, {"managed_marked": "0", "updated_at": utc_now_iso()})
         raise RuntimeError(
             f"Failed to stamp ownership marker on VMID {target_vmid} after retries: {stamp_err}. "
             "Guest was restored but is unmarked — reclaim/teardown will refuse it until tagged "
@@ -436,7 +468,7 @@ def process_job(r: redis.Redis, cfg: dict[str, Any], job_id: str) -> None:
                     return
                 except TimeoutError as exc:
                     raise RuntimeError(str(exc)) from exc
-            r.hset(key, mapping={"powered_off": "0", "updated_at": utc_now_iso()})
+            jobstore.update_fields(cfg, job_id, {"powered_off": "0", "updated_at": utc_now_iso()})
 
         if qga_wait_sec > 0:
             append_log(
@@ -461,18 +493,20 @@ def process_job(r: redis.Redis, cfg: dict[str, Any], job_id: str) -> None:
                 append_log(r, cfg, job_id, "INFO", "CANCELLED", "QGA wait cancelled")
                 return
             except TimeoutError as exc:
-                r.hset(
-                    key,
-                    mapping={
+                jobstore.update_fields(
+                    cfg,
+                    job_id,
+                    {
                         "qga_ok": "0",
                         "qga_waited_sec": str(qga_wait_sec),
                         "updated_at": utc_now_iso(),
                     },
                 )
                 raise RuntimeError(str(exc)) from exc
-            r.hset(
-                key,
-                mapping={
+            jobstore.update_fields(
+                cfg,
+                job_id,
+                {
                     "qga_ok": "1",
                     "qga_waited_sec": f"{waited:.1f}",
                     "updated_at": utc_now_iso(),
@@ -486,10 +520,10 @@ def process_job(r: redis.Redis, cfg: dict[str, Any], job_id: str) -> None:
                 "RESTORING",
                 f"QEMU guest agent OK after {waited:.1f}s",
             )
-            _check_guest_hostname(r, cfg, job_id, key, proxmox, node, target_vmid)
+            _check_guest_hostname(r, cfg, job_id, proxmox, node, target_vmid)
         elif power_on:
             # Best-effort hostname capture when powered on without an explicit QGA wait.
-            _check_guest_hostname(r, cfg, job_id, key, proxmox, node, target_vmid)
+            _check_guest_hostname(r, cfg, job_id, proxmox, node, target_vmid)
 
         http_url = (data.get("http_check_url") or "").strip()
         # Empty URL means orchestrator network checks are off (bubble / no path).
@@ -503,10 +537,10 @@ def process_job(r: redis.Redis, cfg: dict[str, Any], job_id: str) -> None:
                     code = int(getattr(resp, "status", None) or resp.getcode())
                     if code >= 400:
                         raise RuntimeError(f"HTTP check returned {code}")
-                r.hset(key, mapping={"http_check_ok": "1", "updated_at": utc_now_iso()})
+                jobstore.update_fields(cfg, job_id, {"http_check_ok": "1", "updated_at": utc_now_iso()})
                 append_log(r, cfg, job_id, "INFO", "RESTORING", f"HTTP check OK ({code})")
             except Exception as exc:
-                r.hset(key, mapping={"http_check_ok": "0", "updated_at": utc_now_iso()})
+                jobstore.update_fields(cfg, job_id, {"http_check_ok": "0", "updated_at": utc_now_iso()})
                 raise RuntimeError(f"HTTP check failed: {exc}") from exc
     else:
         # Powered-off policy: ensure guest is stopped after restore.
@@ -539,11 +573,11 @@ def process_job(r: redis.Redis, cfg: dict[str, Any], job_id: str) -> None:
                 proxmox, target_vmid, state=ha_state, group=ha_group
             )
         except Exception as exc:
-            r.hset(key, mapping={"ha_ok": "0", "updated_at": utc_now_iso()})
+            jobstore.update_fields(cfg, job_id, {"ha_ok": "0", "updated_at": utc_now_iso()})
             raise RuntimeError(
                 f"Failed to add VMID {target_vmid} to HA: {exc}"
             ) from exc
-        r.hset(key, mapping={"ha_ok": "1", "updated_at": utc_now_iso()})
+        jobstore.update_fields(cfg, job_id, {"ha_ok": "1", "updated_at": utc_now_iso()})
         append_log(
             r,
             cfg,
@@ -569,7 +603,6 @@ def _check_guest_hostname(
     r: redis.Redis,
     cfg: dict[str, Any],
     job_id: str,
-    key: str,
     proxmox: Any,
     node: str,
     target_vmid: int,
@@ -597,7 +630,7 @@ def _check_guest_hostname(
     if not guest_host:
         mapping["hostname_match"] = ""
         mapping["hostname_warning"] = ""
-        r.hset(key, mapping=mapping)
+        jobstore.update_fields(cfg, job_id, mapping)
         append_log(
             r,
             cfg,
@@ -611,7 +644,7 @@ def _check_guest_hostname(
     mapping["hostname_match"] = "1" if match else "0"
     if match:
         mapping["hostname_warning"] = ""
-        r.hset(key, mapping=mapping)
+        jobstore.update_fields(cfg, job_id, mapping)
         append_log(
             r,
             cfg,
@@ -625,8 +658,105 @@ def _check_guest_hostname(
         f"Guest hostname '{guest_host}' does not match PVE name '{pve_name or '—'}'"
     )
     mapping["hostname_warning"] = warning
-    r.hset(key, mapping=mapping)
+    jobstore.update_fields(cfg, job_id, mapping)
     append_log(r, cfg, job_id, "WARN", "RESTORING", warning)
+
+
+def claim_lease_sec(cfg: dict[str, Any]) -> float:
+    """How long a worker's claim on a job lasts without renewal (``worker.claim_lease_sec``)."""
+    try:
+        return max(15.0, float((cfg.get("worker") or {}).get("claim_lease_sec", 90) or 90))
+    except (TypeError, ValueError):
+        return 90.0
+
+
+def on_restart_mode(cfg: dict[str, Any]) -> str:
+    """``worker.on_restart``: ``resume`` (default) or ``fail``."""
+    mode = str((cfg.get("worker") or {}).get("on_restart") or "resume").strip().lower()
+    return mode if mode in {"resume", "fail"} else "resume"
+
+
+def _in_queue(r: redis.Redis, queue_key: str, job_id: str) -> bool:
+    try:
+        return r.lpos(queue_key, job_id) is not None
+    except (AttributeError, NotImplementedError):
+        return job_id in (r.lrange(queue_key, 0, -1) or [])
+
+
+def _fail_interrupted(r: redis.Redis, cfg: dict[str, Any], job_id: str, data: dict[str, str], why: str) -> None:
+    vmid = data.get("proxmox_vmid") or "?"
+    node = data.get("proxmox_node") or "?"
+    message = f"{why}; check VMID {vmid} on node {node} in Proxmox before running it again"
+    set_state(r, cfg, job_id, RestoreState.FAILED, error=message, eta_sec="", speed_bps="")
+    append_log(r, cfg, job_id, "ERROR", "FAILED", message)
+
+
+def recover_interrupted_jobs(
+    r: redis.Redis,
+    cfg: dict[str, Any],
+    worker_id: str,
+    *,
+    start_job: Any,
+    pending_grace_sec: float = 60.0,
+) -> dict[str, int]:
+    """Handle jobs whose worker went away (its claim lapsed), and lost queue entries.
+
+    With ``worker.on_restart: resume``: a job not yet started goes back on the
+    queue; a job whose Proxmox restore task was recorded is followed again
+    (``start_job(job_id, resume=True)``); anything else is marked FAILED with
+    the VMID to check. With ``fail``, every interrupted job is marked FAILED.
+
+    PENDING jobs that no worker holds and that are missing from the queue (for
+    example after Redis lost its data) are put back on the queue in both modes.
+    """
+    mode = on_restart_mode(cfg)
+    lease = claim_lease_sec(cfg)
+    queue_key = cfg["redis"]["queue_key"]
+    done = {"requeued": 0, "resumed": 0, "failed": 0}
+    for job_id in jobstore.expired_claims(cfg):
+        # Claiming first means only one worker acts on each interrupted job.
+        if jobstore.claim(cfg, job_id, worker_id, lease_sec=lease) != "claimed":
+            continue
+        data = jobstore.get(cfg, job_id)
+        state = data.get("state") or ""
+        try:
+            if mode == "fail":
+                _fail_interrupted(r, cfg, job_id, data, "Interrupted by a worker restart (worker.on_restart: fail)")
+                done["failed"] += 1
+            elif state == RestoreState.PENDING.value:
+                jobstore.release(cfg, job_id, worker_id)
+                if not _in_queue(r, queue_key, job_id):
+                    r.rpush(queue_key, job_id)
+                append_log(r, cfg, job_id, "WARN", "PENDING", "Worker restarted before the job started; queued again")
+                done["requeued"] += 1
+                continue
+            elif data.get("phase") == PHASE_RESTORE_TASK and (data.get("pve_upid") or "").strip():
+                start_job(job_id, resume=True)
+                done["resumed"] += 1
+                continue
+            else:
+                where = {
+                    PHASE_SUBMIT: "while submitting the Proxmox restore",
+                    PHASE_POST_RESTORE: "during the post-restore steps",
+                }.get(data.get("phase") or "", "while it was running")
+                _fail_interrupted(r, cfg, job_id, data, f"Interrupted by a worker restart {where}")
+                done["failed"] += 1
+        except Exception:
+            log.exception("Restart recovery failed for job %s", job_id)
+        jobstore.release(cfg, job_id, worker_id)
+
+    for job_id in jobstore.unclaimed_pending(cfg, older_than_sec=pending_grace_sec):
+        if not _in_queue(r, queue_key, job_id):
+            r.rpush(queue_key, job_id)
+            done["requeued"] += 1
+    if any(done.values()):
+        log.warning(
+            "Restart recovery: %s requeued, %s resumed, %s failed",
+            done["requeued"],
+            done["resumed"],
+            done["failed"],
+        )
+    return done
 
 
 def _current_max_concurrent(cfg: dict[str, Any]) -> int:
@@ -650,14 +780,26 @@ def worker_loop() -> None:
     from app import concurrency as concurrency_module
     from app.pbs_client import list_vm_backups
 
-    def run_job(job_id: str) -> None:
+    worker_id = f"{socket.gethostname()}:{os.getpid()}:{uuid.uuid4().hex[:8]}"
+    lease = claim_lease_sec(boot_cfg)
+
+    def renew_claims() -> None:
+        # Separate thread: a slow plan tick must not let this worker's claims lapse.
+        while True:
+            try:
+                jobstore.renew(boot_cfg, worker_id, lease_sec=lease)
+            except Exception:
+                log.exception("Failed to renew job claims")
+            time.sleep(max(5.0, lease / 3))
+
+    def run_job(job_id: str, *, resume: bool = False) -> None:
         try:
             job_cfg = load_config()
         except Exception:
             log.exception("Failed to reload config for job %s; using boot config", job_id)
             job_cfg = boot_cfg
         try:
-            process_job(r, job_cfg, job_id)
+            process_job(r, job_cfg, job_id, resume=resume)
         except Exception as exc:
             log.exception("Job %s failed", job_id)
             set_state(r, job_cfg, job_id, RestoreState.FAILED, error=str(exc), progress="0")
@@ -665,12 +807,15 @@ def worker_loop() -> None:
             try:
                 from app import notifications as notifications_module
 
-                data = r.hgetall(redis_job_key(job_cfg, job_id)) or {}
+                data = jobstore.get(job_cfg, job_id)
                 notifications_module.notify_job_failed(job_cfg, job=data)
             except Exception:
                 pass
         finally:
-            concurrency_module.release_slot(r, job_cfg)
+            jobstore.release(job_cfg, job_id, worker_id)
+
+    def start_job(job_id: str, *, resume: bool = False) -> None:
+        threading.Thread(target=run_job, args=(job_id,), kwargs={"resume": resume}, daemon=True).start()
 
     def _start_scheduled(plan: dict[str, Any], location: dict[str, Any]) -> dict[str, Any]:
         from datetime import datetime, timezone
@@ -745,14 +890,14 @@ def worker_loop() -> None:
 
     queue_key = boot_cfg["redis"]["queue_key"]
     log.info(
-        "Restore worker started (initial max_concurrent_restores=%s)",
+        "Restore worker %s started (initial max_concurrent_restores=%s, on_restart=%s)",
+        worker_id,
         _current_max_concurrent(boot_cfg),
+        on_restart_mode(boot_cfg),
     )
-    try:
-        concurrency_module.reconcile_slots(r, boot_cfg)
-    except Exception:
-        log.exception("Concurrency slot reconcile failed at startup")
+    threading.Thread(target=renew_claims, daemon=True).start()
     last_purge = 0.0
+    last_recovery = 0.0
     while True:
         try:
             cfg = load_config()
@@ -763,6 +908,15 @@ def worker_loop() -> None:
 
         concurrency_module.touch_worker_heartbeat(r, cfg, ttl_sec=60)
 
+        # Jobs left behind by a stopped worker (this one before a restart, or another).
+        now = time.time()
+        if now - last_recovery > 30:
+            last_recovery = now
+            try:
+                recover_interrupted_jobs(r, cfg, worker_id, start_job=start_job)
+            except Exception:
+                log.exception("Restart recovery failed")
+
         # Pause: no new claims and no plan enqueue (in-flight keep running).
         if is_queue_paused(r, cfg):
             time.sleep(1)
@@ -770,7 +924,7 @@ def worker_loop() -> None:
 
         # Advance ordered plan runs (next group when current group is terminal).
         try:
-            plans_module.advance_plan_runs(r, cfg, enqueue_fn=enqueue_restores, job_key_fn=redis_job_key)
+            plans_module.advance_plan_runs(r, cfg, enqueue_fn=enqueue_restores)
         except Exception:
             log.exception("Plan run advancement failed")
 
@@ -803,7 +957,7 @@ def worker_loop() -> None:
         except Exception:
             log.exception("Scheduled plan tick failed")
 
-        # Occasional legacy job purge.
+        # Occasional purge of finished jobs past worker.job_ttl_sec.
         now = time.time()
         if now - last_purge > 300:
             last_purge = now
@@ -817,16 +971,24 @@ def worker_loop() -> None:
                 log.exception("Job purge failed")
 
         # Re-read the limit each iteration so it can be tuned live from the dashboard.
+        # A slot is a live claim on an unfinished job (shared by all workers).
         limit = _current_max_concurrent(cfg)
-        if not concurrency_module.try_acquire_slot(r, cfg, limit=limit):
+        if jobstore.busy_slots(cfg) >= limit:
             time.sleep(1)
             continue
         item = r.blpop(queue_key, timeout=2)
         if not item:
-            concurrency_module.release_slot(r, cfg)
             continue
         _, job_id = item
-        threading.Thread(target=run_job, args=(job_id,), daemon=True).start()
+        outcome = jobstore.claim(cfg, job_id, worker_id, lease_sec=lease, limit=limit)
+        if outcome == "full":
+            # Another worker took the last slot meanwhile: hand the job back, at the front.
+            r.lpush(queue_key, job_id)
+            time.sleep(1)
+            continue
+        if outcome != "claimed":
+            continue  # finished, cancelled, deleted, or held by another worker
+        start_job(job_id)
 
 
 if __name__ == "__main__":

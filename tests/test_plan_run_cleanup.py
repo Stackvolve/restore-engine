@@ -9,6 +9,7 @@ import pytest
 from app.states import PlanRunStatus, RestoreState
 from tests.test_plans import CFG, FakeRedis
 from app.ui import plan_run_cleanup_enabled, view_ui
+from app import jobstore
 
 
 def test_view_ui_exposes_cleanup_flag() -> None:
@@ -110,9 +111,10 @@ def test_teardown_writes_per_vm_progress() -> None:
         "updated_at": "2026-01-01T00:10:00+00:00",
     }
     plans.save_plan_run(r, CFG, run)
-    r.hset(
-        f"{CFG['redis']['job_key_prefix']}job-a",
-        mapping={
+    jobstore.create(
+        CFG,
+        "job-a",
+        {
             "job_id": "job-a",
             "state": RestoreState.COMPLETED.value,
             "proxmox_vmid": "201",

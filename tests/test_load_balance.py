@@ -9,6 +9,7 @@ import pytest
 from app.jobs import active_restore_counts_by_node, enqueue_restores
 from app.pve_client import assign_nodes_least_loaded, qemu_vmids_in_use_cluster
 from app.states import RestoreState
+from app import jobstore
 
 
 class _FakeResources:
@@ -95,9 +96,10 @@ def test_enqueue_load_balances_across_nodes(monkeypatch: pytest.MonkeyPatch) -> 
     monkeypatch.setattr("app.jobs.qemu_vmids_in_use_cluster", lambda prox: {3500})
 
     # Seed one active job on pve1 so new work prefers pve2 first.
-    r.hset(
-        "restore:job:seed",
-        mapping={
+    jobstore.create(
+        cfg,
+        "seed",
+        {
             "state": RestoreState.RESTORING.value,
             "proxmox_node": "pve1",
         },
@@ -157,7 +159,7 @@ def test_enqueue_storage_by_node(monkeypatch: pytest.MonkeyPatch) -> None:
     )
     assert result["proxmox_nodes_assigned"] == ["pve1", "pve2"]
     assert result["proxmox_storages_assigned"] == ["zfs-mirror", "local-lvm"]
-    job0 = r.hgetall("restore:job:" + result["job_ids"][0])
+    job0 = jobstore.get(cfg, result["job_ids"][0])
     assert job0["proxmox_storage"] == "zfs-mirror"
 
 

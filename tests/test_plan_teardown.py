@@ -7,6 +7,7 @@ from typing import Any
 from app import plans
 from app.states import PlanRunStatus, RestoreState
 from tests.test_plans import CFG, FakeRedis
+from app import jobstore
 
 
 def _seed_run(r: FakeRedis, *, status: str = PlanRunStatus.COMPLETED.value, drill: bool = False) -> dict[str, Any]:
@@ -42,9 +43,10 @@ def _seed_run(r: FakeRedis, *, status: str = PlanRunStatus.COMPLETED.value, dril
     }
     plans.save_plan_run(r, CFG, run)
     for jid, vmid in (("job-a", 201), ("job-b", 202)):
-        r.hset(
-            f"{CFG['redis']['job_key_prefix']}{jid}",
-            mapping={
+        jobstore.create(
+            CFG,
+            jid,
+            {
                 "job_id": jid,
                 "state": RestoreState.COMPLETED.value,
                 "proxmox_vmid": str(vmid),
@@ -119,21 +121,15 @@ def test_cancel_plan_run_marks_pending_and_stops_advance() -> None:
     run = _seed_run(r, status=PlanRunStatus.RUNNING.value)
     run["pending_group_rows"] = [[{"backup_id": "x"}]]
     plans.save_plan_run(r, CFG, run)
-    r.hset(
-        f"{CFG['redis']['job_key_prefix']}job-a",
-        mapping={"job_id": "job-a", "state": RestoreState.PENDING.value, "proxmox_vmid": "201", "proxmox_node": "pve1"},
-    )
-    r.hset(
-        f"{CFG['redis']['job_key_prefix']}job-b",
-        mapping={"job_id": "job-b", "state": RestoreState.RESTORING.value, "proxmox_vmid": "202", "proxmox_node": "pve1"},
-    )
+    jobstore.create(CFG, "job-a", {"job_id": "job-a", "state": RestoreState.PENDING.value, "proxmox_vmid": "201", "proxmox_node": "pve1"})
+    jobstore.create(CFG, "job-b", {"job_id": "job-b", "state": RestoreState.RESTORING.value, "proxmox_vmid": "202", "proxmox_node": "pve1"})
     r.rpush(CFG["redis"]["queue_key"], "job-a")
 
     out = plans.cancel_plan_run(r, CFG, "run-1")
     assert out["status"] == PlanRunStatus.CANCELLED.value
     assert out.get("pending_group_rows") in (None, [])
-    a = r.hgetall(f"{CFG['redis']['job_key_prefix']}job-a")
-    b = r.hgetall(f"{CFG['redis']['job_key_prefix']}job-b")
+    a = jobstore.get(CFG, "job-a")
+    b = jobstore.get(CFG, "job-b")
     assert a["state"] == RestoreState.CANCELLED.value
     assert b.get("cancel_requested") == "1"
 

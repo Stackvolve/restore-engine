@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from sqlalchemy import JSON, Column, Index, Integer, MetaData, String, Table, Text
+from sqlalchemy import JSON, Column, ForeignKey, Index, Integer, MetaData, String, Table, Text
 
 metadata = MetaData()
 
@@ -74,4 +74,43 @@ cleanups = _document_table(
     "cleanups",
     Column("plan_run_id", String(64), nullable=False),
     Column("expires_at", String(40), nullable=True, index=True),
+)
+
+
+# Restore jobs. Every field of the former Redis hash is a row in job_fields,
+# so concurrent writers (worker progress, API cancel) never overwrite each
+# other. The columns here mirror the fields that queries need.
+jobs = Table(
+    "jobs",
+    metadata,
+    Column("id", String(64), primary_key=True),
+    Column("state", String(20), nullable=False, index=True),
+    Column("proxmox_node", String(200), nullable=False),
+    Column("proxmox_vmid", String(20), nullable=False),
+    Column("pve_cluster_id", String(64), nullable=False),
+    Column("plan_run_id", String(64), nullable=False, index=True),
+    Column("batch_id", String(64), nullable=False),
+    Column("created_at", String(40), nullable=False),
+    Column("updated_at", String(40), nullable=False, index=True),
+    # Finished jobs expire after worker.job_ttl_sec (as the Redis keys did).
+    Column("expires_at", String(40), nullable=True, index=True),
+    # Claim: which worker runs the job and until when (renewed while alive).
+    Column("worker_id", String(200), nullable=True, index=True),
+    Column("lease_until", String(40), nullable=True),
+)
+
+job_fields = Table(
+    "job_fields",
+    metadata,
+    Column("job_id", String(64), ForeignKey("jobs.id", ondelete="CASCADE"), primary_key=True),
+    Column("name", String(64), primary_key=True),
+    Column("value", Text, nullable=False),
+)
+
+job_logs = Table(
+    "job_logs",
+    metadata,
+    Column("id", Integer, primary_key=True, autoincrement=True),
+    Column("job_id", String(64), ForeignKey("jobs.id", ondelete="CASCADE"), nullable=False, index=True),
+    Column("entry", Text, nullable=False),
 )

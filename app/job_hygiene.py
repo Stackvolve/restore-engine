@@ -1,12 +1,12 @@
-"""Job Redis hygiene: TTL on terminal jobs and paginated listing helpers."""
+"""Job hygiene: retention of finished jobs, listing and purge helpers."""
 
 from __future__ import annotations
 
 from datetime import datetime, timezone
 from typing import Any, Callable
 
-import redis
-
+from app import jobstore
+from app.jobstore import job_ttl_sec  # noqa: F401  (re-exported)
 from app.states import RestoreState
 
 TERMINAL = {
@@ -16,67 +16,17 @@ TERMINAL = {
 }
 
 
-def job_ttl_sec(cfg: dict[str, Any]) -> int:
-    """Seconds to keep finished jobs (0 = never expire). Default 14 days."""
-    try:
-        return max(0, int((cfg.get("worker") or {}).get("job_ttl_sec", 14 * 86400) or 0))
-    except (TypeError, ValueError):
-        return 14 * 86400
-
-
-def apply_job_ttl(r: redis.Redis, cfg: dict[str, Any], job_id: str, *, state: str) -> None:
+def apply_job_ttl(r: Any, cfg: dict[str, Any], job_id: str, *, state: str) -> None:
+    """Start the retention clock of a finished job (``state`` writes also do this)."""
     ttl = job_ttl_sec(cfg)
     if ttl <= 0 or state not in TERMINAL:
         return
-    prefix = cfg["redis"]["job_key_prefix"]
-    suffix = cfg["redis"]["job_log_suffix"]
-    key = f"{prefix}{job_id}"
-    log_key = f"{key}{suffix}"
-    try:
-        r.expire(key, ttl)
-        r.expire(log_key, ttl)
-    except Exception:
-        pass
+    jobstore.set_expiry(cfg, job_id, ttl)
 
 
-def purge_expired_scan(
-    r: redis.Redis,
-    cfg: dict[str, Any],
-    *,
-    max_scan: int = 500,
-) -> int:
-    """Drop finished jobs older than TTL if Redis TTL was never set (legacy keys)."""
-    ttl = job_ttl_sec(cfg)
-    if ttl <= 0:
-        return 0
-    prefix = cfg["redis"]["job_key_prefix"]
-    suffix = cfg["redis"]["job_log_suffix"]
-    cutoff = datetime.now(timezone.utc).timestamp() - ttl
-    purged = 0
-    scanned = 0
-    for key in r.scan_iter(f"{prefix}*", count=100):
-        if key.endswith(suffix):
-            continue
-        scanned += 1
-        if scanned > max_scan:
-            break
-        data = r.hgetall(key) or {}
-        state = data.get("state") or ""
-        if state not in TERMINAL:
-            continue
-        updated = data.get("updated_at") or data.get("created_at") or ""
-        try:
-            # ISO timestamps from utc_now_iso
-            ts = datetime.fromisoformat(updated.replace("Z", "+00:00")).timestamp()
-        except (TypeError, ValueError, AttributeError):
-            continue
-        if ts > cutoff:
-            continue
-        job_id = data.get("job_id") or key[len(prefix) :]
-        r.delete(key)
-        r.delete(f"{prefix}{job_id}{suffix}")
-        purged += 1
-    return purged
+def purge_expired_scan(r: Any, cfg: dict[str, Any], *, max_scan: int = 500) -> int:
+    """Delete finished jobs whose retention period has passed."""
+    return jobstore.purge_expired(cfg)
 
 
 def _job_sort_key(job: Any) -> str:
@@ -114,24 +64,16 @@ def filter_jobs(jobs: list[Any], query: str | None) -> list[Any]:
 
 
 def collect_jobs(
-    r: redis.Redis,
+    r: Any,
     cfg: dict[str, Any],
     *,
     state: str | None = None,
     record_fn: Callable[[dict[str, str]], Any],
 ) -> list[Any]:
-    prefix = cfg["redis"]["job_key_prefix"]
-    suffix = cfg["redis"]["job_log_suffix"]
     out: list[Any] = []
-    for key in r.scan_iter(f"{prefix}*", count=100):
-        if key.endswith(suffix):
-            continue
-        data = r.hgetall(key)
-        if not data:
-            continue
-        rec = record_fn(data)
-        if state is None or getattr(rec, "state", None) == state or (isinstance(rec, dict) and rec.get("state") == state):
-            out.append(rec)
+    for data in jobstore.list_jobs(cfg, states=[state] if state is not None else None):
+        if data:
+            out.append(record_fn(data))
     # Newest first so the first page (UI default) shows recent restores.
     return sorted(out, key=_job_sort_key, reverse=True)
 
@@ -151,31 +93,22 @@ def paginate(items: list[Any], *, offset: int = 0, limit: int = 50) -> dict[str,
 
 
 def purge_terminal_jobs(
-    r: redis.Redis,
+    r: Any,
     cfg: dict[str, Any],
     *,
     older_than_sec: int | None = None,
     max_delete: int = 5000,
 ) -> dict[str, int]:
-    """Delete finished jobs (and their log lists). Active jobs are never removed.
+    """Delete finished jobs (and their logs). Active jobs are never removed.
 
     ``older_than_sec``: if set, only purge terminal jobs whose updated_at is older
     than this many seconds. ``None`` means purge all terminal jobs.
     """
-    prefix = cfg["redis"]["job_key_prefix"]
-    suffix = cfg["redis"]["job_log_suffix"]
     now = datetime.now(timezone.utc).timestamp()
     cutoff = None if older_than_sec is None else now - max(0, int(older_than_sec))
-    deleted = 0
-    scanned = 0
-    for key in r.scan_iter(f"{prefix}*", count=200):
-        if key.endswith(suffix):
-            continue
-        scanned += 1
-        data = r.hgetall(key) or {}
-        state = data.get("state") or ""
-        if state not in TERMINAL:
-            continue
+    finished = jobstore.list_jobs(cfg, states=TERMINAL)
+    doomed: list[str] = []
+    for data in finished:
         if cutoff is not None:
             updated = data.get("updated_at") or data.get("created_at") or ""
             try:
@@ -184,10 +117,10 @@ def purge_terminal_jobs(
                 continue
             if ts > cutoff:
                 continue
-        job_id = data.get("job_id") or key[len(prefix) :]
-        r.delete(key)
-        r.delete(f"{prefix}{job_id}{suffix}")
-        deleted += 1
-        if deleted >= max_delete:
+        job_id = data.get("job_id") or ""
+        if job_id:
+            doomed.append(job_id)
+        if len(doomed) >= max_delete:
             break
-    return {"scanned": scanned, "deleted": deleted}
+    deleted = jobstore.delete_jobs(cfg, doomed)
+    return {"scanned": len(finished), "deleted": deleted}

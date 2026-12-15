@@ -10,6 +10,7 @@ from app import plans
 from app.jobs import enqueue_restores
 from app.pve_client import TaskCancelled, wait_for_qemu_agent
 from tests.test_plans import CFG, FakeRedis
+from app import jobstore
 
 
 def test_enqueue_power_on_and_qga_flags(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -41,7 +42,7 @@ def test_enqueue_power_on_and_qga_flags(monkeypatch: pytest.MonkeyPatch) -> None
     )
     assert result["power_on"] is True
     assert result["qga_wait_sec"] == 90
-    job = r.hgetall(f"{CFG['redis']['job_key_prefix']}{result['job_ids'][0]}")
+    job = jobstore.get(CFG, result['job_ids'][0])
     assert job["power_on"] == "1"
     assert job["powered_off"] == "0"
     assert job["qga_wait_sec"] == "90"
@@ -75,7 +76,7 @@ def test_qga_implies_power_on(monkeypatch: pytest.MonkeyPatch) -> None:
         qga_wait_sec=60,
     )
     assert result["power_on"] is True
-    job = r.hgetall(f"{CFG['redis']['job_key_prefix']}{result['job_ids'][0]}")
+    job = jobstore.get(CFG, result['job_ids'][0])
     assert job["power_on"] == "1"
 
 

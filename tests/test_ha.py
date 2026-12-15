@@ -18,6 +18,7 @@ from app.pve_client import (
 from app.states import RestoreState
 from tests.test_plans import CFG, FakeRedis
 from app import worker
+from app import jobstore
 
 
 class _FakeHaResources:
@@ -148,7 +149,7 @@ def test_enqueue_stores_add_to_ha(monkeypatch: pytest.MonkeyPatch) -> None:
         ha_group="grp1",
     )
     job_id = result["job_ids"][0]
-    data = r.hgetall(f"{CFG['redis']['job_key_prefix']}{job_id}")
+    data = jobstore.get(CFG, job_id)
     assert data["add_to_ha"] == "1"
     assert data["ha_group"] == "grp1"
 
@@ -168,7 +169,7 @@ def test_process_job_adds_to_ha_when_flagged(monkeypatch: pytest.MonkeyPatch) ->
 
     monkeypatch.setattr(worker, "add_qemu_to_ha", fake_ha)
     worker.process_job(r, CFG, job_id)
-    data = r.hgetall(f"{CFG['redis']['job_key_prefix']}{job_id}")
+    data = jobstore.get(CFG, job_id)
     assert data["state"] == RestoreState.COMPLETED.value
     assert data["ha_ok"] == "1"
     assert ha_calls == [{"vmid": 3500, "state": "stopped", "group": "pri"}]

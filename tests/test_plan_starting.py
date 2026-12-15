@@ -2,14 +2,15 @@
 
 from __future__ import annotations
 
-import json
 from typing import Any
 
 from app.plans import (
     _save_entity,
+    active_plan_run_ids,
     advance_plan_runs,
-    plan_key,
-    plans_index,
+    get_plan_run,
+    list_plan_runs,
+    plans_table,
     save_plan_run,
     start_plan_run,
 )
@@ -53,9 +54,9 @@ def test_advance_skips_starting_empty_run() -> None:
 
     touched = advance_plan_runs(r, CFG, enqueue_fn=boom)
     assert touched == 0
-    stored = json.loads(r.get("restore:planrun:run-starting") or "{}")
+    stored = get_plan_run(r, CFG, "run-starting") or {}
     assert stored["status"] == PlanRunStatus.STARTING.value
-    assert "run-starting" in (r.smembers("restore:planruns:active") or set())
+    assert "run-starting" in active_plan_run_ids(CFG)
 
 
 def test_start_publishes_running_only_after_enqueue() -> None:
@@ -69,9 +70,8 @@ def test_start_publishes_running_only_after_enqueue() -> None:
             CFG,
             enqueue_fn=lambda *a, **k: (_ for _ in ()).throw(AssertionError("nested")),
         )
-        for key, val in list(r.kv.items()):
-            if key.startswith("restore:planrun:"):
-                mid_enqueue_status.append(json.loads(val)["status"])
+        for run in list_plan_runs(r, CFG):
+            mid_enqueue_status.append(run["status"])
         return {
             "enqueued": 1,
             "job_ids": ["job-1"],
@@ -121,12 +121,7 @@ def test_start_publishes_running_only_after_enqueue() -> None:
             }
         ]
     ]
-    _save_entity(
-        r,
-        CFG,
-        key=plan_key(CFG, plan["id"]),
-        index=plans_index(CFG),
-        entity_id=plan["id"],
+    _save_entity(CFG, plans_table, entity_id=plan["id"],
         data=plan,
     )
 

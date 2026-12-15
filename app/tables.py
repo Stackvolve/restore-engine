@@ -44,3 +44,34 @@ redis_imports = Table(
     Column("imported_at", String(40), nullable=False),
     Column("count", Integer, nullable=False),
 )
+
+
+# Plans and their parts are stored as JSON documents, as they were in Redis;
+# columns beside the document exist only for lookups and ordering.
+def _document_table(name: str, *extra: Column) -> Table:
+    return Table(
+        name,
+        metadata,
+        Column("id", String(64), primary_key=True),
+        *extra,
+        Column("created_at", String(40), nullable=False),
+        Column("updated_at", String(40), nullable=False),
+        Column("data", JSON, nullable=False),
+    )
+
+
+plan_groups = _document_table("plan_groups")
+plan_locations = _document_table("plan_locations")
+plans = _document_table("plans")
+plan_runs = _document_table(
+    "plan_runs",
+    Column("plan_id", String(64), nullable=False, index=True),
+    Column("status", String(20), nullable=False, index=True),
+    Column("started_at", String(40), nullable=False, index=True),
+)
+# Cleanup-by-batch progress; expires like the Redis hash did (worker.job_ttl_sec).
+cleanups = _document_table(
+    "cleanups",
+    Column("plan_run_id", String(64), nullable=False),
+    Column("expires_at", String(40), nullable=True, index=True),
+)

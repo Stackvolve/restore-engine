@@ -181,12 +181,7 @@ def test_start_plan_run_drill_forces_powered_off() -> None:
         }
 
     # Persist plan entity key so verification update works.
-    plans._save_entity(
-        r,
-        CFG,
-        key=plans.plan_key(CFG, plan["id"]),
-        index=plans.plans_index(CFG),
-        entity_id=plan["id"],
+    plans._save_entity(CFG, plans.plans_table, entity_id=plan["id"],
         data=plan,
     )
 

@@ -60,12 +60,7 @@ def test_start_plan_run_persists_batch_id() -> None:
             "proxmox_nodes_assigned": ["pve1"],
         }
 
-    plans._save_entity(
-        r,
-        CFG,
-        key=plans.plan_key(CFG, plan["id"]),
-        index=plans.plans_index(CFG),
-        entity_id=plan["id"],
+    plans._save_entity(CFG, plans.plans_table, entity_id=plan["id"],
         data=plan,
     )
     run = plans.start_plan_run(

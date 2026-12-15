@@ -643,6 +643,9 @@ def worker_loop() -> None:
     # each loop / job so Settings and config.docker.yaml edits apply without rebuild.
     boot_cfg = load_config()
     r = redis.from_url(boot_cfg["redis"]["url"], decode_responses=True)
+    from app import db
+
+    db.prepare(boot_cfg, r)
 
     from app import concurrency as concurrency_module
     from app.pbs_client import list_vm_backups

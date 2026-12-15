@@ -1,20 +1,18 @@
-"""Append-only audit log in Redis for operator actions."""
+"""Append-only audit log of operator actions, kept in the SQL store."""
 
 from __future__ import annotations
 
-import json
 from datetime import datetime, timezone
 from typing import Any
 
-import redis
+from sqlalchemy import delete, func, insert, select
+
+from app import db
+from app.tables import audit_events
 
 
 def utc_now_iso() -> str:
     return datetime.now(timezone.utc).isoformat()
-
-
-def _audit_key(cfg: dict[str, Any]) -> str:
-    return str((cfg.get("redis") or {}).get("audit_key") or "restore:audit")
 
 
 def _audit_retain(cfg: dict[str, Any]) -> int:
@@ -24,8 +22,11 @@ def _audit_retain(cfg: dict[str, Any]) -> int:
         return 2000
 
 
+def _newest_first() -> tuple[Any, Any]:
+    return audit_events.c.ts.desc(), audit_events.c.id.desc()
+
+
 def append_audit(
-    r: redis.Redis,
     cfg: dict[str, Any],
     *,
     action: str,
@@ -38,14 +39,21 @@ def append_audit(
         "actor": str(actor or "ui").strip() or "ui",
         "detail": detail or {},
     }
-    key = _audit_key(cfg)
-    r.lpush(key, json.dumps(entry, separators=(",", ":"), sort_keys=True))
-    r.ltrim(key, 0, _audit_retain(cfg) - 1)
+    with db.begin(cfg) as conn:
+        conn.execute(insert(audit_events).values(**entry))
+        _trim(conn, _audit_retain(cfg))
     return entry
 
 
+def _trim(conn: Any, keep: int) -> None:
+    total = conn.execute(select(func.count()).select_from(audit_events)).scalar_one()
+    if total <= keep:
+        return
+    cutoff = select(audit_events.c.id).order_by(*_newest_first()).offset(keep)
+    conn.execute(delete(audit_events).where(audit_events.c.id.in_(cutoff.scalar_subquery())))
+
+
 def list_audit(
-    r: redis.Redis,
     cfg: dict[str, Any],
     *,
     limit: int = 100,
@@ -53,11 +61,14 @@ def list_audit(
 ) -> list[dict[str, Any]]:
     limit = max(1, min(500, int(limit)))
     offset = max(0, int(offset))
-    raw = r.lrange(_audit_key(cfg), offset, offset + limit - 1) or []
-    out: list[dict[str, Any]] = []
-    for line in raw:
-        try:
-            out.append(json.loads(line))
-        except (TypeError, json.JSONDecodeError):
-            continue
-    return out
+    query = (
+        select(audit_events.c.ts, audit_events.c.action, audit_events.c.actor, audit_events.c.detail)
+        .order_by(*_newest_first())
+        .limit(limit)
+        .offset(offset)
+    )
+    with db.engine(cfg).connect() as conn:
+        return [
+            {"ts": row.ts, "action": row.action, "actor": row.actor, "detail": row.detail or {}}
+            for row in conn.execute(query)
+        ]

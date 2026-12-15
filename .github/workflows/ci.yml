@@ -14,6 +14,18 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: read
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: restore
+          POSTGRES_PASSWORD: restore
+          POSTGRES_DB: restore_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U restore -d restore_test"
+          --health-interval 5s --health-timeout 3s --health-retries 10
     steps:
       - uses: actions/checkout@v4
 
@@ -30,7 +42,12 @@ jobs:
           python -m pip install --upgrade pip
           pip install -r requirements-dev.txt
 
-      - name: Run tests
+      - name: Run tests (SQLite)
+        run: pytest --tb=short -q
+
+      - name: Run tests (Postgres)
+        env:
+          TEST_DATABASE_URL: postgresql://restore:restore@127.0.0.1:5432/restore_test
         run: pytest --tb=short -q
 
       - name: pip-audit (advisory)

@@ -21,7 +21,8 @@ All modules below live in `app/` (for example `app/jobs.py`). The root `main.py`
 | `main.py` | HTTP API + static UI |
 | `ui.py` | Settings / credentials (multi-PBS, multi-PVE), session, `plan_run_cleanup_enabled` |
 | `worker.py` | Dequeues jobs; drives PVE restore/start/HA |
-| Redis | Job keys, FIFO queue, concurrency slots, plans/audit/cleanup progress |
+| Redis | Job keys, FIFO queue, concurrency slots, plans/cleanup progress |
+| SQL store (`app/db.py`) | Audit log, reports; SQLite by default or Postgres (`RESTORE_ENGINE_DATABASE_URL`); migrations in `app/migrations/` |
 | `clusters.py` | Load/resolve `pve_clusters[]`; default cluster id |
 | `pve_client.py` | Proxmox task poll / soft-success / batch tags / destroy wait |
 | `jobs.py` | Enqueue, VMID allocation, largest-first sort, ownership stamp |

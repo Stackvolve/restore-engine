@@ -29,3 +29,4 @@ restore-engine-offline*.tar.gz
 .cursor/plans/
 .venv-ci/
 dist/
+data/

@@ -3,14 +3,17 @@
 from __future__ import annotations
 
 import html
-import json
 import uuid
 from datetime import datetime, timezone
 from typing import Any, Callable
 
 import redis
 
+from sqlalchemy import delete, func, insert, select
+
+from app import db
 from app.states import PlanRunStatus
+from app.tables import reports as reports_table
 
 
 def utc_now_iso() -> str:
@@ -291,18 +294,7 @@ def render_run_report(*, plan: dict[str, Any] | None, run: dict[str, Any]) -> di
     return {"title": title, "markdown": markdown, "html": _html_page(title, body)}
 
 
-def _dump(obj: dict[str, Any]) -> str:
-    return json.dumps(obj, separators=(",", ":"), sort_keys=True)
-
-
-def _load(raw: str | None) -> dict[str, Any] | None:
-    if not raw:
-        return None
-    return json.loads(raw)
-
-
 def save_report(
-    r: redis.Redis,
     cfg: dict[str, Any],
     *,
     kind: str,
@@ -312,95 +304,68 @@ def save_report(
     meta: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Persist a report and trim to retain limit (global, newest kept)."""
-    report_id = str(uuid.uuid4())
-    now = utc_now_iso()
     record = {
-        "id": report_id,
+        "id": str(uuid.uuid4()),
         "kind": kind,
         "plan_id": plan_id,
         "plan_name": plan_name,
         "title": rendered.get("title") or "",
-        "created_at": now,
+        "created_at": utc_now_iso(),
         "markdown": rendered.get("markdown") or "",
         "html": rendered.get("html") or "",
         "meta": meta or {},
     }
-    key = report_key(cfg, report_id)
-    index = reports_index(cfg)
-    pipe = r.pipeline(transaction=True)
-    pipe.set(key, _dump(record))
-    score = datetime.now(timezone.utc).timestamp()
-    pipe.zadd(index, {report_id: score})
-    pipe.execute()
-    _trim_reports(r, cfg)
+    with db.begin(cfg) as conn:
+        conn.execute(insert(reports_table).values(**record))
+        _trim_reports(conn, report_retain_limit(cfg))
     return record
 
 
-def _trim_reports(r: redis.Redis, cfg: dict[str, Any]) -> None:
-    index = reports_index(cfg)
-    limit = report_retain_limit(cfg)
-    try:
-        total = int(r.zcard(index) or 0)
-    except Exception:
-        return
-    if total <= limit:
-        return
-    remove_count = total - limit
-    oldest = r.zrange(index, 0, remove_count - 1) or []
-    if not oldest:
-        return
-    pipe = r.pipeline(transaction=True)
-    for rid in oldest:
-        pipe.delete(report_key(cfg, rid))
-        pipe.zrem(index, rid)
-    pipe.execute()
+def _newest_first() -> tuple[Any, Any]:
+    return reports_table.c.created_at.desc(), reports_table.c.seq.desc()
 
 
-def get_report(r: redis.Redis, cfg: dict[str, Any], report_id: str) -> dict[str, Any] | None:
-    return _load(r.get(report_key(cfg, report_id)))
+def _trim_reports(conn: Any, keep: int) -> None:
+    total = conn.execute(select(func.count()).select_from(reports_table)).scalar_one()
+    if total <= keep:
+        return
+    cutoff = select(reports_table.c.seq).order_by(*_newest_first()).offset(keep)
+    conn.execute(delete(reports_table).where(reports_table.c.seq.in_(cutoff.scalar_subquery())))
+
+
+def _record(row: Any) -> dict[str, Any]:
+    data = dict(row._mapping)
+    data.pop("seq", None)
+    data["meta"] = data.get("meta") or {}
+    return data
+
+
+def get_report(cfg: dict[str, Any], report_id: str) -> dict[str, Any] | None:
+    with db.engine(cfg).connect() as conn:
+        row = conn.execute(select(reports_table).where(reports_table.c.id == str(report_id))).first()
+    return _record(row) if row else None
 
 
 def list_reports(
-    r: redis.Redis,
     cfg: dict[str, Any],
     *,
     plan_id: str | None = None,
     kind: str | None = None,
     limit: int = 50,
 ) -> list[dict[str, Any]]:
-    index = reports_index(cfg)
     limit = max(1, min(200, int(limit)))
-    try:
-        ids = list(r.zrevrange(index, 0, max(limit * 4, limit) - 1) or [])
-    except Exception:
-        ids = sorted(r.smembers(index) or [], reverse=True)
-    out: list[dict[str, Any]] = []
-    for rid in ids:
-        data = get_report(r, cfg, rid)
-        if not data:
-            continue
-        if plan_id and data.get("plan_id") != plan_id:
-            continue
-        if kind and data.get("kind") != kind:
-            continue
-        out.append(
-            {
-                "id": data["id"],
-                "kind": data.get("kind"),
-                "plan_id": data.get("plan_id"),
-                "plan_name": data.get("plan_name"),
-                "title": data.get("title"),
-                "created_at": data.get("created_at"),
-                "meta": data.get("meta") or {},
-            }
-        )
-        if len(out) >= limit:
-            break
-    return out
+    c = reports_table.c
+    query = select(c.id, c.kind, c.plan_id, c.plan_name, c.title, c.created_at, c.meta)
+    if plan_id:
+        query = query.where(c.plan_id == plan_id)
+    if kind:
+        query = query.where(c.kind == kind)
+    query = query.order_by(*_newest_first()).limit(limit)
+    with db.engine(cfg).connect() as conn:
+        return [_record(row) for row in conn.execute(query)]
 
 
 def save_check_report(
-    r: redis.Redis,
     cfg: dict[str, Any],
     *,
     plan: dict[str, Any],
@@ -408,7 +373,6 @@ def save_check_report(
 ) -> dict[str, Any]:
     rendered = render_check_report(plan=plan, check=check)
     return save_report(
-        r,
         cfg,
         kind="check",
         plan_id=str(plan.get("id") or ""),
@@ -426,7 +390,6 @@ def save_check_report(
 
 
 def save_run_report(
-    r: redis.Redis,
     cfg: dict[str, Any],
     *,
     plan: dict[str, Any] | None,
@@ -435,7 +398,6 @@ def save_run_report(
     rendered = render_run_report(plan=plan, run=run)
     rto = wall_clock_rto_sec(str(run.get("started_at") or ""), str(run.get("finished_at") or ""))
     return save_report(
-        r,
         cfg,
         kind="run",
         plan_id=str(run.get("plan_id") or (plan or {}).get("id") or ""),

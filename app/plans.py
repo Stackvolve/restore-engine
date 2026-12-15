@@ -888,7 +888,7 @@ def apply_check_result(
     try:
         from app import reports as reports_module
 
-        rep = reports_module.save_check_report(r, cfg, plan=saved, check=check)
+        rep = reports_module.save_check_report(cfg, plan=saved, check=check)
         saved = _save_entity(
             r,
             cfg,
@@ -1921,7 +1921,7 @@ def _finalize_plan_run_report(
 
         aggregated = aggregate_plan_run(r, cfg, run, job_key_fn=job_key_fn)
         plan = get_plan(r, cfg, str(run.get("plan_id") or ""))
-        rep = reports_module.save_run_report(r, cfg, plan=plan, run=aggregated)
+        rep = reports_module.save_run_report(cfg, plan=plan, run=aggregated)
         run = {**run, "report_id": rep["id"], "rto_sec": (rep.get("meta") or {}).get("rto_sec")}
         save_plan_run(r, cfg, run)
         if plan:

@@ -1,6 +1,6 @@
 # Docker (isolated / air-gapped testing)
 
-Stack: **Redis**, **FastAPI UI + API**, **restore worker**.
+Stack: **Redis**, **FastAPI UI + API**, **restore worker**, and a **record store** (SQLite by default, or Postgres).
 
 **Default networking:** api + worker use **`network_mode: host`** so they share the Linux host’s VPN/LAN routes to PBS/PVE. Redis is published on **`127.0.0.1:6380`**. Config `redis.url` must be `redis://127.0.0.1:6380/0`. UI: **http://127.0.0.1:8000**.
 
@@ -107,9 +107,25 @@ docker compose --profile observability up -d
 
 Lab Netdata install script: `deploy/observability/install-netdata-pve.sh`. Full guide: [docs/infra-metrics.md](docs/infra-metrics.md).
 
+## Record store (SQLite or Postgres)
+
+Records move from Redis into a SQL database, a few kinds per release. In this version: the **audit log** and **reports**. Plans and jobs follow.
+
+Pick the database when you deploy:
+
+- **SQLite (default).** Nothing to set. The api and worker share `/app/data/restore-engine.db` in the **`restore-data`** volume. Both must run on the same host.
+- **Postgres, bundled.** In `.env` set `RESTORE_ENGINE_DB_PASSWORD` to a random value and `RESTORE_ENGINE_DATABASE_URL=postgresql://restore_engine:<that password>@127.0.0.1:5433/restore_engine`, then `docker compose --profile postgres up -d`. With `docker-compose.bridge.yml` use host `postgres`, port `5432`.
+- **Postgres you already run.** Set only `RESTORE_ENGINE_DATABASE_URL` (or `database.url` in `config.docker.yaml`; the environment wins).
+
+The api and the worker apply schema migrations when they start. If the database cannot be reached or migrated, they exit and Compose restarts them.
+
+**Upgrading from 0.4.x.** On the first start, the api (or the worker) copies the audit log and reports from Redis into the database, once per kind; the Redis keys are left in place. If Redis is unreachable then, the copy is retried at the next start. To run it by hand: `docker compose exec api python -m app.db import-redis`. `python -m app.db status` shows the database, its schema revision and what was imported.
+
+**Backups.** SQLite: back up the `restore-data` volume (stop the api and worker, or use `sqlite3 restore-engine.db ".backup copy.db"`). Postgres: `pg_dump`. Keep backing up Redis too until plans and jobs have moved.
+
 ## Redis durability and workers
 
-Compose mounts a named volume **`redis-data`** on the bundled Redis service and enables AOF (`--appendonly yes`) so plan inventory, jobs, and reports survive container restarts.
+Compose mounts a named volume **`redis-data`** on the bundled Redis service and enables AOF (`--appendonly yes`) so plan inventory and jobs survive container restarts.
 
 **Run one or more workers safely.** Concurrent restore slots are counted in Redis (`restore:concurrency:slots`), so multiple worker replicas share the same `worker.max_concurrent_restores` cap. Prefer a single worker unless you intentionally scale out; the Compose worker healthcheck watches the Redis heartbeat key.
 

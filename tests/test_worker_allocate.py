@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import pytest
 
-from pve_client import allocate_sequential_free_vmids
+from app.pve_client import allocate_sequential_free_vmids
 
 
 def test_allocate_respects_in_use_and_order() -> None:

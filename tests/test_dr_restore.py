@@ -6,7 +6,7 @@ from typing import Any
 
 import pytest
 
-from jobs import enqueue_restores
+from app.jobs import enqueue_restores
 
 
 CFG = {
@@ -71,8 +71,8 @@ def _row(vmid: int) -> dict[str, Any]:
 
 
 def test_enqueue_dr_uses_source_vmid(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr("jobs.connect_proxmox", lambda cfg, cluster_id=None: object())
-    monkeypatch.setattr("jobs.qemu_vmids_in_use_cluster", lambda px: {200, 201})
+    monkeypatch.setattr("app.jobs.connect_proxmox", lambda cfg, cluster_id=None: object())
+    monkeypatch.setattr("app.jobs.qemu_vmids_in_use_cluster", lambda px: {200, 201})
     r = FakeRedis()
     result = enqueue_restores(
         r,  # type: ignore[arg-type]
@@ -97,8 +97,8 @@ def test_enqueue_dr_uses_source_vmid(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 def test_enqueue_dr_fails_when_vmid_in_use(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr("jobs.connect_proxmox", lambda cfg, cluster_id=None: object())
-    monkeypatch.setattr("jobs.qemu_vmids_in_use_cluster", lambda px: {109})
+    monkeypatch.setattr("app.jobs.connect_proxmox", lambda cfg, cluster_id=None: object())
+    monkeypatch.setattr("app.jobs.qemu_vmids_in_use_cluster", lambda px: {109})
     r = FakeRedis()
     with pytest.raises(RuntimeError, match="VMID 109 already exists"):
         enqueue_restores(
@@ -115,10 +115,10 @@ def test_enqueue_dr_fails_when_vmid_in_use(monkeypatch: pytest.MonkeyPatch) -> N
 
 
 def test_enqueue_dr_overwrite_refuses_lxc(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr("jobs.connect_proxmox", lambda cfg, cluster_id=None: object())
-    monkeypatch.setattr("jobs.qemu_vmids_in_use_cluster", lambda px: {109})
+    monkeypatch.setattr("app.jobs.connect_proxmox", lambda cfg, cluster_id=None: object())
+    monkeypatch.setattr("app.jobs.qemu_vmids_in_use_cluster", lambda px: {109})
     monkeypatch.setattr(
-        "jobs.find_guest_resource",
+        "app.jobs.find_guest_resource",
         lambda px, vmid: {"type": "lxc", "node": "pve", "vmid": int(vmid)},
     )
     r = FakeRedis()
@@ -138,13 +138,13 @@ def test_enqueue_dr_overwrite_refuses_lxc(monkeypatch: pytest.MonkeyPatch) -> No
 
 
 def test_enqueue_dr_overwrite_refuses_foreign(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr("jobs.connect_proxmox", lambda cfg, cluster_id=None: object())
-    monkeypatch.setattr("jobs.qemu_vmids_in_use_cluster", lambda px: {109})
+    monkeypatch.setattr("app.jobs.connect_proxmox", lambda cfg, cluster_id=None: object())
+    monkeypatch.setattr("app.jobs.qemu_vmids_in_use_cluster", lambda px: {109})
     monkeypatch.setattr(
-        "jobs.find_guest_resource",
+        "app.jobs.find_guest_resource",
         lambda px, vmid: {"type": "qemu", "node": "pve", "vmid": int(vmid)},
     )
-    monkeypatch.setattr("jobs.qemu_is_managed_by_tool", lambda px, node, vmid: False)
+    monkeypatch.setattr("app.jobs.qemu_is_managed_by_tool", lambda px, node, vmid: False)
     r = FakeRedis()
     with pytest.raises(RuntimeError, match="not provisioned by restore-engine"):
         enqueue_restores(
@@ -162,8 +162,8 @@ def test_enqueue_dr_overwrite_refuses_foreign(monkeypatch: pytest.MonkeyPatch) -
 
 
 def test_enqueue_dr_rejects_duplicate_source_vmids(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr("jobs.connect_proxmox", lambda cfg, cluster_id=None: object())
-    monkeypatch.setattr("jobs.qemu_vmids_in_use_cluster", lambda px: set())
+    monkeypatch.setattr("app.jobs.connect_proxmox", lambda cfg, cluster_id=None: object())
+    monkeypatch.setattr("app.jobs.qemu_vmids_in_use_cluster", lambda px: set())
     r = FakeRedis()
     with pytest.raises(RuntimeError, match="duplicate source VMID"):
         enqueue_restores(

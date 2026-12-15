@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from backup_inventory import group_backups_by_vmid
+from app.backup_inventory import group_backups_by_vmid
 
 
 def _snap(vmid: int, ts: str, name: str = "vm", **extra: object) -> dict:

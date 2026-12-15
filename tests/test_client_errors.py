@@ -2,7 +2,7 @@
 
 import ssl
 
-from client_errors import public_error_message, tls_client_context
+from app.client_errors import public_error_message, tls_client_context
 
 
 def test_tls_client_context_minimum_version():

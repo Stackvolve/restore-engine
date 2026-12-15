@@ -5,7 +5,7 @@ from __future__ import annotations
 import pytest
 from fastapi import HTTPException
 
-from main import _assert_power_on_isolation
+from app.main import _assert_power_on_isolation
 
 
 def test_live_restore_rejected_with_unlink_only() -> None:

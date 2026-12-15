@@ -6,7 +6,7 @@ from typing import Any
 
 import pytest
 
-import plans
+from app import plans
 
 
 class FakeRedis:
@@ -516,8 +516,8 @@ def test_resolve_group_rows_exclusions() -> None:
 
 
 def test_advance_plan_run_enqueues_second_group() -> None:
-    from jobs import job_key
-    from states import PlanRunStatus, RestoreState
+    from app.jobs import job_key
+    from app.states import PlanRunStatus, RestoreState
 
     r = FakeRedis()
     cfg = CFG

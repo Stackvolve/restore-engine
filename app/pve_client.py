@@ -7,7 +7,7 @@ import time
 from collections.abc import Callable
 from typing import Any
 
-from client_errors import public_error_message
+from app.client_errors import public_error_message
 from proxmoxer import ProxmoxAPI
 
 
@@ -101,7 +101,7 @@ def connect_proxmox(cfg: dict[str, Any], cluster_id: str | None = None) -> Proxm
     ``cluster_id`` selects from ``pve_clusters`` (or the legacy ``proxmox:`` shim).
     When omitted, the default/first cluster is used.
     """
-    from clusters import get_pve_cluster
+    from app.clusters import get_pve_cluster
 
     try:
         p = get_pve_cluster(cfg, cluster_id)

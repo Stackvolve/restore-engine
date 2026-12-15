@@ -18,7 +18,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from login_security import hash_password  # noqa: E402
+from app.login_security import hash_password  # noqa: E402
 
 
 def main() -> int:

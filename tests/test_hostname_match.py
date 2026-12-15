@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from pve_client import hostname_matches_pve_name
+from app.pve_client import hostname_matches_pve_name
 
 
 def test_hostname_exact_match() -> None:

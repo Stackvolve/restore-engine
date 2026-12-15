@@ -10,7 +10,7 @@ from typing import Any, Callable
 
 import redis
 
-from states import PlanRunStatus
+from app.states import PlanRunStatus
 
 
 def utc_now_iso() -> str:
@@ -18,7 +18,7 @@ def utc_now_iso() -> str:
 
 
 def _format_bytes(n: int | float | None) -> str:
-    from plans import _format_bytes as fmt
+    from app.plans import _format_bytes as fmt
 
     return fmt(n)
 
@@ -466,8 +466,8 @@ def compliance_dashboard(
     now: datetime | None = None,
 ) -> dict[str, Any]:
     """Cross-plan posture rollup: readiness + assurance + schedule + evidence links."""
-    import plans as plans_module
-    from states import PlanAssurance, PlanVerification
+    from app import plans as plans_module
+    from app.states import PlanAssurance, PlanVerification
 
     clock = now or datetime.now(timezone.utc)
     plans = list_plans_fn(r, cfg)

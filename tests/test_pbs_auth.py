@@ -8,8 +8,8 @@ from unittest.mock import MagicMock, patch
 import httpx
 import pytest
 
-from pbs_client import _authenticated_get, probe_pbs_source
-from sources import Source
+from app.pbs_client import _authenticated_get, probe_pbs_source
+from app.sources import Source
 
 
 def _source(**kwargs: Any) -> Source:
@@ -96,7 +96,7 @@ def test_probe_pbs_source_reports_password_mode() -> None:
         def get(self, *a: Any, **k: Any) -> MagicMock:
             return version
 
-    with patch("pbs_client.httpx.Client", FakeClient):
+    with patch("app.pbs_client.httpx.Client", FakeClient):
         ok, msg = probe_pbs_source(src)
     assert ok is True
     assert "password" in msg

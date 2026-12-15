@@ -4,8 +4,8 @@ from __future__ import annotations
 
 from datetime import datetime, timedelta, timezone
 
-from job_hygiene import collect_jobs, paginate, purge_terminal_jobs
-from states import RestoreState
+from app.job_hygiene import collect_jobs, paginate, purge_terminal_jobs
+from app.states import RestoreState
 from tests.test_plans import CFG, FakeRedis
 
 

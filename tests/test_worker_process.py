@@ -6,8 +6,8 @@ from typing import Any
 
 import pytest
 
-import worker
-from states import RestoreState
+from app import worker
+from app.states import RestoreState
 from tests.test_plans import CFG, FakeRedis
 
 

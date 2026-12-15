@@ -4,8 +4,8 @@ from __future__ import annotations
 
 from datetime import datetime, timezone
 
-import plans
-import reports
+from app import plans
+from app import reports
 from tests.test_plans import CFG, FakeRedis
 
 

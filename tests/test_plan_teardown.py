@@ -4,8 +4,8 @@ from __future__ import annotations
 
 from typing import Any
 
-import plans
-from states import PlanRunStatus, RestoreState
+from app import plans
+from app.states import PlanRunStatus, RestoreState
 from tests.test_plans import CFG, FakeRedis
 
 

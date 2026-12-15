@@ -9,7 +9,7 @@ from typing import Any
 
 import redis
 
-from pve_client import (
+from app.pve_client import (
     allocate_sequential_free_vmids,
     archive_path,
     assign_nodes_least_loaded,
@@ -21,7 +21,7 @@ from pve_client import (
     qemu_vmids_in_use_cluster,
     resolve_storage_for_node,
 )
-from states import RestoreState
+from app.states import RestoreState
 
 
 def utc_now_iso() -> str:
@@ -94,7 +94,7 @@ def reserved_vmids_from_jobs(
     cluster_id: str = "",
 ) -> set[int]:
     """VMIDs already claimed by PENDING/RESTORING jobs (per PVE cluster)."""
-    from clusters import DEFAULT_CLUSTER_ID
+    from app.clusters import DEFAULT_CLUSTER_ID
 
     want = (cluster_id or "").strip() or DEFAULT_CLUSTER_ID
     prefix = cfg["redis"]["job_key_prefix"]
@@ -221,7 +221,7 @@ def enqueue_restores(
     for cand in candidates:
         resolve_storage_for_node(cand, storage_by_node=by_node, default_storage=default_storage)
 
-    from clusters import DEFAULT_CLUSTER_ID, default_pve_cluster_id
+    from app.clusters import DEFAULT_CLUSTER_ID, default_pve_cluster_id
 
     cluster_ids = {
         str(row.get("pve_cluster_id") or "").strip() or DEFAULT_CLUSTER_ID for row in rows

@@ -22,13 +22,13 @@ from typing import Any
 
 import httpx
 
-from client_errors import public_error_message, tls_client_context
+from app.client_errors import public_error_message, tls_client_context
 from h2.config import H2Configuration
 from h2.connection import H2Connection
 from h2.events import DataReceived, ResponseReceived, StreamEnded, StreamReset
 
-from pbs_client import _fetch_ticket, _has_password, _has_token, _token_headers
-from sources import Source, load_sources, source_by_id
+from app.pbs_client import _fetch_ticket, _has_password, _has_token, _token_headers
+from app.sources import Source, load_sources, source_by_id
 
 log = logging.getLogger("pbs-wire")
 

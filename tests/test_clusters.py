@@ -7,7 +7,7 @@ from unittest.mock import patch
 
 import pytest
 
-from clusters import (
+from app.clusters import (
     DEFAULT_CLUSTER_ID,
     default_pve_cluster_id,
     get_pve_cluster,
@@ -15,8 +15,8 @@ from clusters import (
     mirror_proxmox_from_clusters,
     normalize_mount_cluster_id,
 )
-from jobs import enqueue_restores
-from sources import load_sources
+from app.jobs import enqueue_restores
+from app.sources import load_sources
 
 
 def test_legacy_proxmox_shim_to_default_cluster() -> None:
@@ -66,7 +66,7 @@ def test_pve_clusters_list_preferred_over_legacy() -> None:
 
 
 def test_connect_proxmox_by_cluster_id() -> None:
-    from pve_client import connect_proxmox
+    from app.pve_client import connect_proxmox
 
     cfg = {
         "pve_clusters": [
@@ -88,7 +88,7 @@ def test_connect_proxmox_by_cluster_id() -> None:
             },
         ]
     }
-    with patch("pve_client.ProxmoxAPI") as mock_api:
+    with patch("app.pve_client.ProxmoxAPI") as mock_api:
         connect_proxmox(cfg, cluster_id="b")
         kwargs = mock_api.call_args.kwargs
         assert kwargs["host"] == "10.0.0.2"
@@ -158,8 +158,8 @@ def test_enqueue_stores_pve_cluster_id(monkeypatch: pytest.MonkeyPatch) -> None:
         }
     ]
     r = FakeRedis()
-    monkeypatch.setattr("jobs.connect_proxmox", lambda cfg, cluster_id=None: object())
-    monkeypatch.setattr("jobs.qemu_vmids_in_use_cluster", lambda prox: set())
+    monkeypatch.setattr("app.jobs.connect_proxmox", lambda cfg, cluster_id=None: object())
+    monkeypatch.setattr("app.jobs.qemu_vmids_in_use_cluster", lambda prox: set())
 
     result = enqueue_restores(
         r,

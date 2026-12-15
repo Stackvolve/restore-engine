@@ -11,8 +11,8 @@ from typing import Any, Callable
 
 import redis
 
-from client_errors import public_error_message
-from states import PlanAssurance, PlanRunStatus, PlanVerification, RestoreState
+from app.client_errors import public_error_message
+from app.states import PlanAssurance, PlanRunStatus, PlanVerification, RestoreState
 
 TERMINAL_JOB_STATES = {
     RestoreState.COMPLETED.value,
@@ -83,7 +83,7 @@ def summarize_member_sizes(
             pass
 
     if estimate_size_fn is None:
-        from pbs_wire import estimate_fidx_usage_cached
+        from app.pbs_wire import estimate_fidx_usage_cached
 
         def estimate_size_fn(backup_id: str) -> dict[str, Any]:
             return estimate_fidx_usage_cached(r, cfg, backup_id)
@@ -403,7 +403,7 @@ def normalize_location(
     location_id: str | None = None,
     default_cluster_id: str = "default",
 ) -> dict[str, Any]:
-    from clusters import normalize_mount_cluster_id
+    from app.clusters import normalize_mount_cluster_id
 
     name = (payload.get("name") or "").strip()
     node = (payload.get("node") or "").strip()
@@ -518,7 +518,7 @@ def effective_location_http_check_url(location: dict[str, Any] | None) -> str:
 
 
 def create_location(r: redis.Redis, cfg: dict[str, Any], payload: dict[str, Any]) -> dict[str, Any]:
-    from clusters import default_pve_cluster_id
+    from app.clusters import default_pve_cluster_id
 
     data = normalize_location(payload, default_cluster_id=default_pve_cluster_id(cfg))
     return _save_entity(
@@ -527,7 +527,7 @@ def create_location(r: redis.Redis, cfg: dict[str, Any], payload: dict[str, Any]
 
 
 def update_location(r: redis.Redis, cfg: dict[str, Any], location_id: str, payload: dict[str, Any]) -> dict[str, Any]:
-    from clusters import default_pve_cluster_id
+    from app.clusters import default_pve_cluster_id
 
     existing = get_location(r, cfg, location_id)
     if not existing:
@@ -805,7 +805,7 @@ def _resolve_tags_cached(
     proxmox: Any,
 ) -> tuple[dict[str, list[str]], dict[str, str]]:
     """Resolve guest tags using Redis cache + PVE extractconfig (worker-safe)."""
-    from pve_client import archive_path, extract_vm_config, parse_tags
+    from app.pve_client import archive_path, extract_vm_config, parse_tags
 
     result: dict[str, list[str]] = {}
     errors: dict[str, str] = {}
@@ -886,7 +886,7 @@ def apply_check_result(
         data=updated,
     )
     try:
-        import reports as reports_module
+        from app import reports as reports_module
 
         rep = reports_module.save_check_report(r, cfg, plan=saved, check=check)
         saved = _save_entity(
@@ -900,7 +900,7 @@ def apply_check_result(
     except Exception:
         pass
     try:
-        import notifications as notifications_module
+        from app import notifications as notifications_module
 
         notifications_module.notify_check_result(cfg, plan=saved, check=check)
     except Exception:
@@ -930,8 +930,8 @@ def run_plan_readiness(
     When ``persist`` is True (default), updates plan verification / last_check_*.
     Also totals gross PBS size and approx net (fidx non-zero) for resolved members.
     """
-    from pbs_client import list_vm_backups, probe_all_sources
-    from pve_client import (
+    from app.pbs_client import list_vm_backups, probe_all_sources
+    from app.pve_client import (
         allocate_sequential_free_vmids,
         connect_proxmox,
         list_cluster_nodes,
@@ -1004,7 +1004,7 @@ def run_plan_readiness(
         ok_item("pbs.connectivity", f"{len(pbs_results or [])} PBS source(s) reachable")
 
     # PVE connectivity (location's cluster when set)
-    from clusters import default_pve_cluster_id
+    from app.clusters import default_pve_cluster_id
 
     loc_cluster = ""
     if location:
@@ -1518,7 +1518,7 @@ def _start_plan_run_unlocked(
     overwrite: bool = False,
 ) -> dict[str, Any]:
     run_id = str(uuid.uuid4())
-    from pve_client import batch_id_from_plan_run_id
+    from app.pve_client import batch_id_from_plan_run_id
 
     batch_id = batch_id_from_plan_run_id(run_id)
     now = utc_now_iso()
@@ -1559,7 +1559,7 @@ def _start_plan_run_unlocked(
     do_overwrite = bool(overwrite)
     do_add_ha = bool(plan.get("add_to_ha", False))
     ha_group = str(plan.get("ha_group") or "").strip()
-    from clusters import DEFAULT_CLUSTER_ID, default_pve_cluster_id
+    from app.clusters import DEFAULT_CLUSTER_ID, default_pve_cluster_id
 
     loc_cluster = str(location.get("pve_cluster_id") or "").strip() or default_pve_cluster_id(cfg)
     if not loc_cluster:
@@ -1701,7 +1701,7 @@ def advance_plan_runs(
     job_key_fn: Callable[[dict[str, Any], str], str] | None = None,
 ) -> int:
     """Advance active plan runs: enqueue next group or finish. Returns runs touched."""
-    from jobs import job_key as default_job_key
+    from app.jobs import job_key as default_job_key
 
     if job_key_fn is None:
         job_key_fn = default_job_key
@@ -1844,7 +1844,7 @@ def aggregate_plan_run(
     r: redis.Redis, cfg: dict[str, Any], run: dict[str, Any], *, job_key_fn: Callable | None = None
 ) -> dict[str, Any]:
     """Attach per-job summaries for UI/API."""
-    from jobs import job_key as default_job_key
+    from app.jobs import job_key as default_job_key
 
     if job_key_fn is None:
         job_key_fn = default_job_key
@@ -1880,7 +1880,7 @@ def aggregate_plan_run(
     out["completed_jobs"] = sum(1 for j in jobs if j["state"] == RestoreState.COMPLETED.value)
     out["failed_jobs"] = sum(1 for j in jobs if j["state"] == RestoreState.FAILED.value)
     try:
-        import reports as reports_module
+        from app import reports as reports_module
 
         rto = reports_module.wall_clock_rto_sec(
             str(run.get("started_at") or ""), str(run.get("finished_at") or "")
@@ -1917,7 +1917,7 @@ def _finalize_plan_run_report(
             _send_plan_run_notification(r, cfg, run, job_key_fn=job_key_fn)
         return get_plan_run(r, cfg, str(run.get("id") or "")) or run
     try:
-        import reports as reports_module
+        from app import reports as reports_module
 
         aggregated = aggregate_plan_run(r, cfg, run, job_key_fn=job_key_fn)
         plan = get_plan(r, cfg, str(run.get("plan_id") or ""))
@@ -1959,7 +1959,7 @@ def _send_plan_run_notification(
     job_key_fn: Callable | None = None,
 ) -> None:
     try:
-        import notifications as notifications_module
+        from app import notifications as notifications_module
 
         aggregated = aggregate_plan_run(r, cfg, run, job_key_fn=job_key_fn)
         notifications_module.notify_plan_run_terminal(cfg, run=aggregated)
@@ -1980,7 +1980,7 @@ def evaluate_assurance_policy(
 
     Non-drill or assurance-disabled plans return UNKNOWN without changing meaning.
     """
-    import reports as reports_module
+    from app import reports as reports_module
 
     rto = reports_module.wall_clock_rto_sec(
         str(run.get("started_at") or ""), str(run.get("finished_at") or "")
@@ -2138,7 +2138,7 @@ def assurance_dashboard(
     now: datetime | None = None,
 ) -> dict[str, Any]:
     """Aggregate assurance status for all plans."""
-    import reports as reports_module
+    from app import reports as reports_module
 
     now = now or datetime.now(timezone.utc)
     plans = list_plans(r, cfg)
@@ -2220,7 +2220,7 @@ def collect_plan_run_targets(
     job_key_fn: Callable | None = None,
 ) -> list[dict[str, Any]]:
     """Unique (vmid, node) targets restored by this plan run."""
-    from jobs import job_key as default_job_key
+    from app.jobs import job_key as default_job_key
 
     if job_key_fn is None:
         job_key_fn = default_job_key
@@ -2270,8 +2270,8 @@ def teardown_plan_run(
     provenance for unmarked leftovers). Per-VM progress is written to the run
     hash as teardown proceeds (``pending`` → ``destroying`` → ``gone`` / ``failed``).
     """
-    from jobs import job_key as default_job_key
-    from pve_client import (
+    from app.jobs import job_key as default_job_key
+    from app.pve_client import (
         GuestOwnershipError,
         batch_id_from_plan_run_id,
         connect_proxmox,
@@ -2329,7 +2329,7 @@ def teardown_plan_run(
 
     proxmox = None
     if targets:
-        from clusters import default_pve_cluster_id
+        from app.clusters import default_pve_cluster_id
 
         run_cluster = str(run.get("pve_cluster_id") or "").strip() or default_pve_cluster_id(cfg)
         if connect_fn is None:
@@ -2438,7 +2438,7 @@ def teardown_plan_run(
 
 
 def cleanup_key(cfg: dict[str, Any], batch_id: str) -> str:
-    from pve_client import normalize_batch_id
+    from app.pve_client import normalize_batch_id
 
     prefix = str((cfg.get("redis") or {}).get("job_key_prefix") or "restore:job:")
     base = prefix.rsplit("job:", 1)[0] if "job:" in prefix else "restore:"
@@ -2473,7 +2473,7 @@ def get_cleanup_progress(r: redis.Redis, cfg: dict[str, Any], batch_id: str) -> 
 def _save_cleanup_progress(r: redis.Redis, cfg: dict[str, Any], progress: dict[str, Any]) -> None:
     import json
 
-    from pve_client import batch_tag_for_id, normalize_batch_id
+    from app.pve_client import batch_tag_for_id, normalize_batch_id
 
     batch_id = normalize_batch_id(str(progress.get("batch_id") or ""))
     key = cleanup_key(cfg, batch_id)
@@ -2506,8 +2506,8 @@ def preview_cleanup_by_batch(
     list_fn: Callable | None = None,
 ) -> dict[str, Any]:
     """Live PVE scan (+ optional Redis plan-run targets) for a batch cleanup preview."""
-    from clusters import default_pve_cluster_id
-    from pve_client import (
+    from app.clusters import default_pve_cluster_id
+    from app.pve_client import (
         batch_tag_for_id,
         connect_proxmox,
         list_qemu_matching_batch,
@@ -2553,8 +2553,8 @@ def execute_cleanup_by_batch(
     destroy_fn: Callable[..., Any] | None = None,
 ) -> dict[str, Any]:
     """Sequentially destroy QEMU guests matching the batch (dual-tag gate)."""
-    from clusters import default_pve_cluster_id
-    from pve_client import (
+    from app.clusters import default_pve_cluster_id
+    from app.pve_client import (
         GuestOwnershipError,
         batch_tag_for_id,
         connect_proxmox,
@@ -2691,7 +2691,7 @@ def cancel_plan_run(
     job_key_fn: Callable | None = None,
 ) -> dict[str, Any]:
     """Stop advancing a plan run: cancel PENDING jobs, request cancel on RESTORING."""
-    from jobs import job_key as default_job_key
+    from app.jobs import job_key as default_job_key
 
     if job_key_fn is None:
         job_key_fn = default_job_key

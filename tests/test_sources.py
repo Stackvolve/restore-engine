@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from sources import load_sources, source_by_id
+from app.sources import load_sources, source_by_id
 
 
 def test_nested_servers_flatten_to_sources() -> None:

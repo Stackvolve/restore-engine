@@ -20,14 +20,14 @@ os.environ["RESTORE_ENGINE_CONFIG"] = str(_ROOT / "tests" / "fixtures" / "minima
 
 @pytest.fixture
 def main_module():
-    import main as m
+    from app import main as m
 
     return m
 
 
 @pytest.fixture
 def ui_module():
-    import ui as u
+    from app import ui as u
 
     return u
 
@@ -35,7 +35,7 @@ def ui_module():
 @pytest.fixture(autouse=True)
 def _fresh_login_throttle(monkeypatch):
     """Failed logins in one test must not throttle another."""
-    import ui as u
-    from login_security import LoginThrottle
+    from app import ui as u
+    from app.login_security import LoginThrottle
 
     monkeypatch.setattr(u, "LOGIN_THROTTLE", LoginThrottle(max_failures=10, window_sec=300.0))

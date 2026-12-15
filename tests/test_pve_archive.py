@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import pytest
 
-from pve_client import archive_path
+from app.pve_client import archive_path
 
 
 def test_archive_path_builds_pbs_volid() -> None:

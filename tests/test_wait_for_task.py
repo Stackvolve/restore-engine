@@ -6,8 +6,8 @@ from typing import Any
 
 import pytest
 
-from pve_client import pve_exitstatus_is_success, wait_for_task
-from worker import task_timeout_sec
+from app.pve_client import pve_exitstatus_is_success, wait_for_task
+from app.worker import task_timeout_sec
 
 
 class _FakeStatus:
@@ -70,8 +70,8 @@ def test_pve_exitstatus_is_success(exitstatus: str, ok: bool) -> None:
 def test_wait_for_task_timeout_raises(monkeypatch: pytest.MonkeyPatch) -> None:
     task = _FakeTask([{"status": "running"}])
     prox = _FakeProxmox(task)
-    monkeypatch.setattr("pve_client.fetch_task_log", lambda *a, **k: ([], 0))
-    monkeypatch.setattr("pve_client.time.sleep", lambda *_a, **_k: None)
+    monkeypatch.setattr("app.pve_client.fetch_task_log", lambda *a, **k: ([], 0))
+    monkeypatch.setattr("app.pve_client.time.sleep", lambda *_a, **_k: None)
 
     t = {"now": 1000.0}
 
@@ -80,7 +80,7 @@ def test_wait_for_task_timeout_raises(monkeypatch: pytest.MonkeyPatch) -> None:
         t["now"] += 10.0
         return t["now"]
 
-    monkeypatch.setattr("pve_client.time.time", fake_time)
+    monkeypatch.setattr("app.pve_client.time.time", fake_time)
 
     with pytest.raises(TimeoutError, match="did not finish within 5s"):
         wait_for_task(prox, "pve", "UPID:x", poll_interval_sec=0.01, timeout_sec=5)  # type: ignore[arg-type]
@@ -95,8 +95,8 @@ def test_wait_for_task_zero_timeout_waits_until_stopped(monkeypatch: pytest.Monk
         ]
     )
     prox = _FakeProxmox(task)
-    monkeypatch.setattr("pve_client.fetch_task_log", lambda *a, **k: ([], 0))
-    monkeypatch.setattr("pve_client.time.sleep", lambda *_a, **_k: None)
+    monkeypatch.setattr("app.pve_client.fetch_task_log", lambda *a, **k: ([], 0))
+    monkeypatch.setattr("app.pve_client.time.sleep", lambda *_a, **_k: None)
 
     # If a 7200s wall clock were applied incorrectly, this would still finish —
     # the point is timeout_sec=0 must not raise TimeoutError while status is running.
@@ -114,8 +114,8 @@ def test_wait_for_task_warnings_are_success(monkeypatch: pytest.MonkeyPatch) -> 
         ]
     )
     prox = _FakeProxmox(task)
-    monkeypatch.setattr("pve_client.fetch_task_log", lambda *a, **k: ([], 0))
-    monkeypatch.setattr("pve_client.time.sleep", lambda *_a, **_k: None)
+    monkeypatch.setattr("app.pve_client.fetch_task_log", lambda *a, **k: ([], 0))
+    monkeypatch.setattr("app.pve_client.time.sleep", lambda *_a, **_k: None)
 
     status = wait_for_task(prox, "pve", "UPID:x", poll_interval_sec=0.01, timeout_sec=0)  # type: ignore[arg-type]
     assert status["exitstatus"] == "WARNINGS: 1"
@@ -124,8 +124,8 @@ def test_wait_for_task_warnings_are_success(monkeypatch: pytest.MonkeyPatch) -> 
 def test_wait_for_task_real_error_still_fails(monkeypatch: pytest.MonkeyPatch) -> None:
     task = _FakeTask([{"status": "stopped", "exitstatus": "command failed: boom"}])
     prox = _FakeProxmox(task)
-    monkeypatch.setattr("pve_client.fetch_task_log", lambda *a, **k: ([], 0))
-    monkeypatch.setattr("pve_client.time.sleep", lambda *_a, **_k: None)
+    monkeypatch.setattr("app.pve_client.fetch_task_log", lambda *a, **k: ([], 0))
+    monkeypatch.setattr("app.pve_client.time.sleep", lambda *_a, **_k: None)
 
     with pytest.raises(RuntimeError, match="PVE task failed"):
         wait_for_task(prox, "pve", "UPID:x", poll_interval_sec=0.01, timeout_sec=0)  # type: ignore[arg-type]

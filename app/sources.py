@@ -36,7 +36,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Any
 
-from clusters import DEFAULT_CLUSTER_ID, default_pve_cluster_id, normalize_mount_cluster_id
+from app.clusters import DEFAULT_CLUSTER_ID, default_pve_cluster_id, normalize_mount_cluster_id
 
 
 @dataclass(frozen=True)

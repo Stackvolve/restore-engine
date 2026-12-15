@@ -2,6 +2,8 @@
 
 ## Key files
 
+Paths are under `app/` unless they start with `static/`, `scripts/` or `tests/`.
+
 | Topic | Files |
 | --- | --- |
 | Enqueue / LJF | `jobs.py` (`sort_rows_largest_first`, `enqueue_largest_first_enabled`, `enqueue_restores`) |

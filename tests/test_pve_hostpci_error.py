@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from pve_client import _explain_pve_task_failure
+from app.pve_client import _explain_pve_task_failure
 
 
 def test_explain_hostpci_root_failure() -> None:

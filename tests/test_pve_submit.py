@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from pve_client import submit_restore
+from app.pve_client import submit_restore
 
 
 class _FakeQemu:

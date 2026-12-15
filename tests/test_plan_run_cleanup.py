@@ -4,11 +4,11 @@ from __future__ import annotations
 
 from typing import Any
 
-import plans
+from app import plans
 import pytest
-from states import PlanRunStatus, RestoreState
+from app.states import PlanRunStatus, RestoreState
 from tests.test_plans import CFG, FakeRedis
-from ui import plan_run_cleanup_enabled, view_ui
+from app.ui import plan_run_cleanup_enabled, view_ui
 
 
 def test_view_ui_exposes_cleanup_flag() -> None:

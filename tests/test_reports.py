@@ -67,7 +67,6 @@ def test_render_check_and_run_reports() -> None:
 
 
 def test_report_retention_trims_oldest() -> None:
-    r = FakeRedis()
     cfg = {
         **CFG,
         "worker": {"report_retain": 2},
@@ -82,16 +81,16 @@ def test_report_retention_trims_oldest() -> None:
         "member_count": 0,
         "items": [],
     }
-    a = reports.save_check_report(r, cfg, plan=plan, check=check)
-    b = reports.save_check_report(r, cfg, plan=plan, check=check)
-    c = reports.save_check_report(r, cfg, plan=plan, check=check)
-    listed = reports.list_reports(r, cfg, limit=10)
+    a = reports.save_check_report(cfg, plan=plan, check=check)
+    b = reports.save_check_report(cfg, plan=plan, check=check)
+    c = reports.save_check_report(cfg, plan=plan, check=check)
+    listed = reports.list_reports(cfg, limit=10)
     assert len(listed) == 2
     ids = {row["id"] for row in listed}
     assert c["id"] in ids
     assert b["id"] in ids
     assert a["id"] not in ids
-    assert reports.get_report(r, cfg, a["id"]) is None
+    assert reports.get_report(cfg, a["id"]) is None
 
 
 def test_apply_check_result_stores_report() -> None:
@@ -114,7 +113,7 @@ def test_apply_check_result_stores_report() -> None:
     updated = plans.apply_check_result(r, CFG, plan, check)
     assert updated["verification"] == "NOT_VERIFIED"
     assert updated.get("last_check_report_id")
-    rep = reports.get_report(r, CFG, updated["last_check_report_id"])
+    rep = reports.get_report(CFG, updated["last_check_report_id"])
     assert rep and rep["kind"] == "check"
     assert "FAILED" in rep["markdown"]
 

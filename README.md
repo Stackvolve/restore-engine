@@ -2,7 +2,7 @@
 
 [![CI](https://github.com/Stackvolve/restore-engine/actions/workflows/ci.yml/badge.svg)](https://github.com/Stackvolve/restore-engine/actions/workflows/ci.yml)
 
-Proxmox Backup Server → Proxmox VE restore orchestrator (API/UI + worker + Redis queue).
+Proxmox Backup Server → Proxmox VE restore orchestrator (API/UI + worker + Redis queue + SQLite or Postgres record store).
 
 Dark dashboard for operators: multi-select backup table, bulk enqueue, recovery plans, drills, and a restores progress tab. UI patterns are similar to the separate [migration-engine](https://github.com/Stackvolve/migration-engine) project (VMware → Proxmox).
 
@@ -51,7 +51,7 @@ Lab screenshots with private fields blurred (names, IDs, form values). More in [
 - **Network isolation**: unlink NICs or remap to a lab bridge before power-on (gated unless location is isolated)
 - **DR overwrite**: destroy existing VMID then restore (explicit confirm; owned guests only)
 - **Email / webhook notifications** on readiness fail, plan-run terminal, optional ad-hoc job fail
-- Redis-backed **concurrency slots**, job **TTL**, **audit log**, optional **API tokens** (operator/viewer)
+- Redis-backed **concurrency slots** and job **TTL**; **audit log** and reports in SQLite or Postgres ([DOCKER.md](DOCKER.md#record-store-sqlite-or-postgres)); optional **API tokens** (operator/viewer)
 - **Agent skills** for Cursor and [OpenClaw](https://docs.openclaw.ai/skills/) — operate the same HTTP API as the UI (`skills/restore-engine-operate`), plus domain rules and offline-bundle helpers
 - **Largest-first enqueue** within each batch (ad-hoc or one plan group) so big VMs claim slots first; plan groups stay sequential
 - **One plan run at a time** — starting Run / Drill / Assure while another plan is RUNNING returns HTTP 409
@@ -259,7 +259,7 @@ ui:
       role: operator   # or viewer (GET only)
 ```
 
-Send `Authorization: Bearer <token>` instead of a session cookie. Operator actions are recorded in the Redis audit log (`GET /api/audit` and the **Audit** tab).
+Send `Authorization: Bearer <token>` instead of a session cookie. Operator actions are recorded in the audit log (`GET /api/audit` and the **Audit** tab).
 
 Use a dedicated operator token when driving restore-engine from **OpenClaw** or other agents (see **Agent skills / OpenClaw** below). Never put the token in chat logs or git.
 
@@ -341,7 +341,7 @@ pytest --cov=app --cov-report=term-missing --cov-fail-under=0
 scripts/ci-local.sh
 ```
 
-The suite is **offline** (FakeRedis + mocks) against `tests/fixtures/minimal_config.yaml` — no live PBS, Proxmox VE, or Redis required. It covers VMID allocation, archive volids, PBS parsing, auth, health/version, plans/jobs domain logic, worker `process_job` (mocked), hygiene/audit, and selected HTTP routes.
+The suite is **offline** (FakeRedis + mocks, and a throwaway SQLite file per test) against `tests/fixtures/minimal_config.yaml` — no live PBS, Proxmox VE, or Redis required. Set `TEST_DATABASE_URL=postgresql://…` to run it on an empty Postgres database instead, as CI also does. It covers VMID allocation, archive volids, PBS parsing, auth, health/version, plans/jobs domain logic, worker `process_job` (mocked), hygiene/audit, and selected HTTP routes.
 
 **Feature vs test gaps:** see **[docs/gap-analysis.md](docs/gap-analysis.md)**.
 

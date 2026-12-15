@@ -36,6 +36,11 @@ pve_clusters:
   storage: local-lvm
   restore_bwlimit: 0
   live_restore_default: false
+# Record store (audit log, reports; plans and jobs in later releases).
+# Default: SQLite file in /app/data (the restore-data volume). For Postgres set
+# url here or RESTORE_ENGINE_DATABASE_URL in .env (wins over this file).
+# database:
+#   url: postgresql://restore_engine:CHANGE_ME@127.0.0.1:5433/restore_engine
 redis:
   url: redis://127.0.0.1:6380/0
   queue_key: restore:queue

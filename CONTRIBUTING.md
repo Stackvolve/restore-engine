@@ -20,6 +20,7 @@ Tests use `tests/fixtures/minimal_config.yaml` via `RESTORE_ENGINE_CONFIG` — n
 
 - `app/`: the code. `app/main.py` is the API and UI, `app/worker.py` the worker; they import each other as `from app import jobs` or `from app.jobs import ...`.
 - `main.py`, `worker.py` at the root: entrypoints only (`uvicorn main:app`, `python worker.py`).
+- `app/tables.py` and `app/migrations/versions/`: the SQL schema. Change a table only with a new migration (`0002_…`, `0003_…`).
 - `requirements.txt`: exact pins. To upgrade, change the pin, run `scripts/ci-local.sh`, and commit both.
 
 ## Pull requests

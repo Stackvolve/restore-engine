@@ -50,6 +50,8 @@ services:
     network_mode: host
     environment:
       RESTORE_ENGINE_CONFIG: /app/config.docker.yaml
+      # Empty: SQLite in the restore-data volume. Postgres: see the postgres profile.
+      RESTORE_ENGINE_DATABASE_URL: ${RESTORE_ENGINE_DATABASE_URL:-}
     command: >
       uvicorn main:app
       --host 0.0.0.0
@@ -68,6 +70,8 @@ services:
       start_period: 15s
     volumes:
       - ./config.docker.yaml:/app/config.docker.yaml
+      # SQLite database (unless RESTORE_ENGINE_DATABASE_URL points elsewhere).
+      - restore-data:/app/data
 
   worker:
     image: ghcr.io/stackvolve/restore-engine:${RESTORE_ENGINE_IMAGE_TAG:-0.4.0}
@@ -79,6 +83,8 @@ services:
     network_mode: host
     environment:
       RESTORE_ENGINE_CONFIG: /app/config.docker.yaml
+      # Empty: SQLite in the restore-data volume. Postgres: see the postgres profile.
+      RESTORE_ENGINE_DATABASE_URL: ${RESTORE_ENGINE_DATABASE_URL:-}
     command: ["python", "worker.py"]
     healthcheck:
       test:
@@ -94,6 +100,34 @@ services:
       start_period: 45s
     volumes:
       - ./config.docker.yaml:/app/config.docker.yaml
+      # SQLite database (unless RESTORE_ENGINE_DATABASE_URL points elsewhere).
+      - restore-data:/app/data
+
+  # Optional Postgres for the record store (default is SQLite in restore-data).
+  #   .env:  RESTORE_ENGINE_DB_PASSWORD=<random>
+  #          RESTORE_ENGINE_DATABASE_URL=postgresql://restore_engine:<same>@127.0.0.1:5433/restore_engine
+  #   docker compose --profile postgres up -d
+  # With docker-compose.bridge.yml use host "postgres" and port 5432 instead.
+  postgres:
+    profiles: [postgres]
+    image: postgres:16-alpine
+    platform: linux/amd64
+    restart: unless-stopped
+    networks: [restore]
+    ports:
+      - "127.0.0.1:5433:5432"
+    environment:
+      POSTGRES_DB: restore_engine
+      POSTGRES_USER: restore_engine
+      # The image refuses to start without a password.
+      POSTGRES_PASSWORD: ${RESTORE_ENGINE_DB_PASSWORD:-}
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "restore_engine", "-d", "restore_engine"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
 
   prometheus:
     profiles: [observability]
@@ -163,5 +197,7 @@ networks:
 
 volumes:
   redis-data:
+  restore-data:
+  postgres-data:
   prometheus-data:
   grafana-data:

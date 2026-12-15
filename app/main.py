@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import contextlib
 import json
+import logging
 import os
 import sys
 import threading
@@ -19,6 +21,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 from starlette.middleware.sessions import SessionMiddleware
 
+from app import db
 from app import ui as ui_module
 from app import plans as plans_module
 from app.client_errors import public_error_message
@@ -38,6 +41,8 @@ from app.progress_parse import safe_float, safe_int
 from app.queue_control import collect_job_stats, drain_pending_jobs, set_queue_paused
 from app.states import PlanRunStatus, PlanVerification, RestoreState
 from app.ui import require_ui_session, router as ui_router
+
+log = logging.getLogger("restore-api")
 
 
 _cfg_path_override = (os.environ.get("RESTORE_ENGINE_CONFIG") or "").strip()
@@ -638,9 +643,9 @@ def _audit_action(request: Request, action: str, detail: dict[str, Any] | None =
 
         cfg = load_config()
         actor = getattr(request.state, "auth_actor", None) or "ui"
-        audit_module.append_audit(redis_client(), cfg, action=action, actor=str(actor), detail=detail or {})
+        audit_module.append_audit(cfg, action=action, actor=str(actor), detail=detail or {})
     except Exception:
-        pass
+        log.exception("Could not write audit entry %s", action)
 
 
 class ResolveTagsRequest(BaseModel):
@@ -1460,9 +1465,7 @@ def api_list_reports(
     from app import reports as reports_module
 
     cfg = load_config()
-    return reports_module.list_reports(
-        redis_client(), cfg, plan_id=plan_id, kind=kind, limit=limit
-    )
+    return reports_module.list_reports(cfg, plan_id=plan_id, kind=kind, limit=limit)
 
 
 @api.get("/reports/{report_id}")
@@ -1470,7 +1473,7 @@ def api_get_report(report_id: str) -> dict[str, Any]:
     from app import reports as reports_module
 
     cfg = load_config()
-    data = reports_module.get_report(redis_client(), cfg, report_id)
+    data = reports_module.get_report(cfg, report_id)
     if not data:
         raise HTTPException(status_code=404, detail="Report not found")
     return data
@@ -1481,7 +1484,7 @@ def api_download_report(report_id: str, format: str = "md") -> Response:
     from app import reports as reports_module
 
     cfg = load_config()
-    data = reports_module.get_report(redis_client(), cfg, report_id)
+    data = reports_module.get_report(cfg, report_id)
     if not data:
         raise HTTPException(status_code=404, detail="Report not found")
     fmt = (format or "md").strip().lower()
@@ -1792,8 +1795,7 @@ def list_audit_log(offset: int = 0, limit: int = 100) -> dict[str, Any]:
     from app import audit as audit_module
 
     cfg = load_config()
-    r = redis_client()
-    items = audit_module.list_audit(r, cfg, offset=offset, limit=limit)
+    items = audit_module.list_audit(cfg, offset=offset, limit=limit)
     return {"items": items, "offset": offset, "limit": limit}
 
 
@@ -1851,7 +1853,17 @@ def get_job_log(job_id: str, limit: int = 200) -> list[dict[str, Any]]:
 
 # The OpenAPI schema lists every route; serve it (and the docs pages) only
 # to signed-in users. See the /openapi.json and /docs routes below.
-app = FastAPI(title="Restore Engine", docs_url=None, redoc_url=None, openapi_url=None)
+@contextlib.asynccontextmanager
+async def _lifespan(_app: FastAPI) -> Any:
+    # Migrate the SQL store and, on the first start after an upgrade, copy
+    # records from Redis. A database that cannot be migrated stops startup.
+    db.prepare(load_config(), redis_client())
+    yield
+
+
+app = FastAPI(
+    title="Restore Engine", docs_url=None, redoc_url=None, openapi_url=None, lifespan=_lifespan
+)
 cfg_boot = load_config()
 try:
     validate_session_secret(cfg_boot)

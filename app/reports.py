@@ -437,8 +437,8 @@ def compliance_dashboard(
 
     active_by_plan: dict[str, dict[str, Any]] = {}
     try:
-        for rid in r.smembers(plans_module.active_plan_runs_key(cfg)) or []:
-            run = plans_module.get_plan_run(r, cfg, str(rid))
+        for rid in plans_module.active_plan_run_ids(cfg):
+            run = plans_module.get_plan_run(r, cfg, rid)
             if not run or run.get("status") != PlanRunStatus.RUNNING.value:
                 continue
             if not run.get("drill"):

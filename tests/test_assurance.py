@@ -146,12 +146,7 @@ def test_assurance_dashboard_in_progress_overlay() -> None:
         },
         plan_id="p-active",
     )
-    plans._save_entity(
-        r,
-        CFG,
-        key=plans.plan_key(CFG, "p-active"),
-        index=plans.plans_index(CFG),
-        entity_id="p-active",
+    plans._save_entity(CFG, plans.plans_table, entity_id="p-active",
         data=plan,
     )
     run = {
@@ -174,12 +169,7 @@ def test_assurance_dashboard_counts() -> None:
     r = FakeRedis()
     from app import plans
 
-    plans._save_entity(
-        r,
-        CFG,
-        key=plans.plan_key(CFG, "a"),
-        index=plans.plans_index(CFG),
-        entity_id="a",
+    plans._save_entity(CFG, plans.plans_table, entity_id="a",
         data=plans.normalize_plan(
             {
                 "name": "A",
@@ -192,12 +182,7 @@ def test_assurance_dashboard_counts() -> None:
         ),
     )
     # Need a group entity? normalize only needs ids. Save plan B failed, C disabled.
-    plans._save_entity(
-        r,
-        CFG,
-        key=plans.plan_key(CFG, "b"),
-        index=plans.plans_index(CFG),
-        entity_id="b",
+    plans._save_entity(CFG, plans.plans_table, entity_id="b",
         data=plans.normalize_plan(
             {
                 "name": "B",
@@ -209,12 +194,7 @@ def test_assurance_dashboard_counts() -> None:
             plan_id="b",
         ),
     )
-    plans._save_entity(
-        r,
-        CFG,
-        key=plans.plan_key(CFG, "c"),
-        index=plans.plans_index(CFG),
-        entity_id="c",
+    plans._save_entity(CFG, plans.plans_table, entity_id="c",
         data=plans.normalize_plan(
             {
                 "name": "C",

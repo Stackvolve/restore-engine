@@ -1,17 +1,27 @@
-"""Redis-backed recovery plans: inventory groups, locations, plans, and plan runs."""
+"""Recovery plans: inventory groups, locations, plans, plan runs and cleanup progress.
+
+Records live in the SQL store (app.docstore). Redis is still passed in for the
+job queue, job records, the tag cache and the plan-run start lock.
+"""
 
 from __future__ import annotations
 
 import fnmatch
-import json
 import re
 import uuid
 from datetime import datetime, timezone
 from typing import Any, Callable
 
 import redis
+from sqlalchemy import delete, select
 
+from app import db, docstore
 from app.client_errors import public_error_message
+from app.tables import cleanups as cleanups_table
+from app.tables import plan_groups as plan_groups_table
+from app.tables import plan_locations as plan_locations_table
+from app.tables import plan_runs as plan_runs_table
+from app.tables import plans as plans_table
 from app.states import PlanAssurance, PlanRunStatus, PlanVerification, RestoreState
 
 TERMINAL_JOB_STATES = {
@@ -170,10 +180,15 @@ _ACTIVE_PLAN_STATUSES = {
 }
 
 
+def active_plan_run_ids(cfg: dict[str, Any]) -> list[str]:
+    """Ids of STARTING/RUNNING plan runs (Redis kept these in a separate set)."""
+    return docstore.ids(cfg, plan_runs_table, plan_runs_table.c.status.in_(_ACTIVE_PLAN_STATUSES))
+
+
 def find_running_plan_run(r: redis.Redis, cfg: dict[str, Any]) -> dict[str, Any] | None:
-    """Return any STARTING/RUNNING plan run from the active set, or None."""
-    for run_id in r.smembers(active_plan_runs_key(cfg)) or []:
-        run = get_plan_run(r, cfg, str(run_id))
+    """Return any STARTING/RUNNING plan run, or None."""
+    for run_id in active_plan_run_ids(cfg):
+        run = get_plan_run(r, cfg, run_id)
         if run and run.get("status") in _ACTIVE_PLAN_STATUSES:
             return run
     return None
@@ -192,51 +207,17 @@ def assert_no_running_plan_run(r: redis.Redis, cfg: dict[str, Any]) -> None:
     )
 
 
-def _dump(obj: dict[str, Any]) -> str:
-    return json.dumps(obj, separators=(",", ":"), sort_keys=True)
-
-
-def _load(raw: str | None) -> dict[str, Any] | None:
-    if not raw:
-        return None
-    return json.loads(raw)
-
-
 def _save_entity(
-    r: redis.Redis,
     cfg: dict[str, Any],
+    table: Any,
     *,
-    key: str,
-    index: str,
     entity_id: str,
     data: dict[str, Any],
 ) -> dict[str, Any]:
     data = {**data, "id": entity_id, "updated_at": utc_now_iso()}
     if "created_at" not in data or not data["created_at"]:
         data["created_at"] = data["updated_at"]
-    pipe = r.pipeline(transaction=True)
-    pipe.set(key, _dump(data))
-    pipe.sadd(index, entity_id)
-    pipe.execute()
-    return data
-
-
-def _delete_entity(r: redis.Redis, *, key: str, index: str, entity_id: str) -> bool:
-    pipe = r.pipeline(transaction=True)
-    pipe.delete(key)
-    pipe.srem(index, entity_id)
-    deleted, _ = pipe.execute()
-    return bool(deleted)
-
-
-def _list_entities(r: redis.Redis, cfg: dict[str, Any], *, index: str, key_fn: Callable[[dict[str, Any], str], str]) -> list[dict[str, Any]]:
-    ids = sorted(r.smembers(index) or [])
-    out: list[dict[str, Any]] = []
-    for entity_id in ids:
-        data = _load(r.get(key_fn(cfg, entity_id)))
-        if data:
-            out.append(data)
-    return out
+    return docstore.put(cfg, table, data)
 
 
 # --- Inventory groups ---
@@ -369,7 +350,7 @@ def normalize_group(payload: dict[str, Any], *, group_id: str | None = None) -> 
 
 def create_group(r: redis.Redis, cfg: dict[str, Any], payload: dict[str, Any]) -> dict[str, Any]:
     data = normalize_group(payload)
-    return _save_entity(r, cfg, key=group_key(cfg, data["id"]), index=groups_index(cfg), entity_id=data["id"], data=data)
+    return _save_entity(cfg, plan_groups_table, entity_id=data["id"], data=data)
 
 
 def update_group(r: redis.Redis, cfg: dict[str, Any], group_id: str, payload: dict[str, Any]) -> dict[str, Any]:
@@ -379,19 +360,19 @@ def update_group(r: redis.Redis, cfg: dict[str, Any], group_id: str, payload: di
     merged = {**existing, **payload, "id": group_id}
     data = normalize_group(merged, group_id=group_id)
     data["created_at"] = existing.get("created_at") or ""
-    return _save_entity(r, cfg, key=group_key(cfg, group_id), index=groups_index(cfg), entity_id=group_id, data=data)
+    return _save_entity(cfg, plan_groups_table, entity_id=group_id, data=data)
 
 
 def get_group(r: redis.Redis, cfg: dict[str, Any], group_id: str) -> dict[str, Any] | None:
-    return _load(r.get(group_key(cfg, group_id)))
+    return docstore.get(cfg, plan_groups_table, group_id)
 
 
 def list_groups(r: redis.Redis, cfg: dict[str, Any]) -> list[dict[str, Any]]:
-    return _list_entities(r, cfg, index=groups_index(cfg), key_fn=group_key)
+    return docstore.list_all(cfg, plan_groups_table)
 
 
 def delete_group(r: redis.Redis, cfg: dict[str, Any], group_id: str) -> bool:
-    return _delete_entity(r, key=group_key(cfg, group_id), index=groups_index(cfg), entity_id=group_id)
+    return docstore.remove(cfg, plan_groups_table, group_id)
 
 
 # --- Recovery locations ---
@@ -521,8 +502,7 @@ def create_location(r: redis.Redis, cfg: dict[str, Any], payload: dict[str, Any]
     from app.clusters import default_pve_cluster_id
 
     data = normalize_location(payload, default_cluster_id=default_pve_cluster_id(cfg))
-    return _save_entity(
-        r, cfg, key=location_key(cfg, data["id"]), index=locations_index(cfg), entity_id=data["id"], data=data
+    return _save_entity(cfg, plan_locations_table, entity_id=data["id"], data=data
     )
 
 
@@ -537,21 +517,20 @@ def update_location(r: redis.Redis, cfg: dict[str, Any], location_id: str, paylo
         merged, location_id=location_id, default_cluster_id=default_pve_cluster_id(cfg)
     )
     data["created_at"] = existing.get("created_at") or ""
-    return _save_entity(
-        r, cfg, key=location_key(cfg, location_id), index=locations_index(cfg), entity_id=location_id, data=data
+    return _save_entity(cfg, plan_locations_table, entity_id=location_id, data=data
     )
 
 
 def get_location(r: redis.Redis, cfg: dict[str, Any], location_id: str) -> dict[str, Any] | None:
-    return _load(r.get(location_key(cfg, location_id)))
+    return docstore.get(cfg, plan_locations_table, location_id)
 
 
 def list_locations(r: redis.Redis, cfg: dict[str, Any]) -> list[dict[str, Any]]:
-    return _list_entities(r, cfg, index=locations_index(cfg), key_fn=location_key)
+    return docstore.list_all(cfg, plan_locations_table)
 
 
 def delete_location(r: redis.Redis, cfg: dict[str, Any], location_id: str) -> bool:
-    return _delete_entity(r, key=location_key(cfg, location_id), index=locations_index(cfg), entity_id=location_id)
+    return docstore.remove(cfg, plan_locations_table, location_id)
 
 
 # --- Recovery plans ---
@@ -619,7 +598,7 @@ def normalize_plan(payload: dict[str, Any], *, plan_id: str | None = None) -> di
 
 def create_plan(r: redis.Redis, cfg: dict[str, Any], payload: dict[str, Any]) -> dict[str, Any]:
     data = normalize_plan(payload)
-    return _save_entity(r, cfg, key=plan_key(cfg, data["id"]), index=plans_index(cfg), entity_id=data["id"], data=data)
+    return _save_entity(cfg, plans_table, entity_id=data["id"], data=data)
 
 
 def update_plan(r: redis.Redis, cfg: dict[str, Any], plan_id: str, payload: dict[str, Any]) -> dict[str, Any]:
@@ -658,19 +637,19 @@ def update_plan(r: redis.Redis, cfg: dict[str, Any], plan_id: str, payload: dict
         data["last_check"] = merged["last_check"]
     elif isinstance(existing.get("last_check"), dict):
         data["last_check"] = existing["last_check"]
-    return _save_entity(r, cfg, key=plan_key(cfg, plan_id), index=plans_index(cfg), entity_id=plan_id, data=data)
+    return _save_entity(cfg, plans_table, entity_id=plan_id, data=data)
 
 
 def get_plan(r: redis.Redis, cfg: dict[str, Any], plan_id: str) -> dict[str, Any] | None:
-    return _load(r.get(plan_key(cfg, plan_id)))
+    return docstore.get(cfg, plans_table, plan_id)
 
 
 def list_plans(r: redis.Redis, cfg: dict[str, Any]) -> list[dict[str, Any]]:
-    return _list_entities(r, cfg, index=plans_index(cfg), key_fn=plan_key)
+    return docstore.list_all(cfg, plans_table)
 
 
 def delete_plan(r: redis.Redis, cfg: dict[str, Any], plan_id: str) -> bool:
-    return _delete_entity(r, key=plan_key(cfg, plan_id), index=plans_index(cfg), entity_id=plan_id)
+    return docstore.remove(cfg, plans_table, plan_id)
 
 
 # --- Member resolution ---
@@ -877,24 +856,14 @@ def apply_check_result(
         "last_check_at": str(check.get("checked_at") or utc_now_iso()),
         "verification": PlanVerification.VERIFIED.value if ok else PlanVerification.NOT_VERIFIED.value,
     }
-    saved = _save_entity(
-        r,
-        cfg,
-        key=plan_key(cfg, plan["id"]),
-        index=plans_index(cfg),
-        entity_id=plan["id"],
+    saved = _save_entity(cfg, plans_table, entity_id=plan["id"],
         data=updated,
     )
     try:
         from app import reports as reports_module
 
         rep = reports_module.save_check_report(cfg, plan=saved, check=check)
-        saved = _save_entity(
-            r,
-            cfg,
-            key=plan_key(cfg, plan["id"]),
-            index=plans_index(cfg),
-            entity_id=plan["id"],
+        saved = _save_entity(cfg, plans_table, entity_id=plan["id"],
             data={**saved, "last_check_report_id": rep["id"]},
         )
     except Exception:
@@ -1305,28 +1274,27 @@ def tick_plan_readiness(
 
 
 def get_plan_run(r: redis.Redis, cfg: dict[str, Any], run_id: str) -> dict[str, Any] | None:
-    return _load(r.get(plan_run_key(cfg, run_id)))
+    return docstore.get(cfg, plan_runs_table, run_id)
 
 
 def list_plan_runs(r: redis.Redis, cfg: dict[str, Any], *, plan_id: str | None = None, limit: int = 50) -> list[dict[str, Any]]:
-    runs = _list_entities(r, cfg, index=plan_runs_index(cfg), key_fn=plan_run_key)
-    if plan_id:
-        runs = [run for run in runs if run.get("plan_id") == plan_id]
+    where = [plan_runs_table.c.plan_id == plan_id] if plan_id else []
+    runs = docstore.list_all(cfg, plan_runs_table, *where, order_by=plan_runs_table.c.id)
+    # Same order as before: newest start first, ties as listed.
     runs.sort(key=lambda run: run.get("started_at") or "", reverse=True)
     return runs[: max(1, limit)]
 
 
 def save_plan_run(r: redis.Redis, cfg: dict[str, Any], run: dict[str, Any]) -> dict[str, Any]:
-    run_id = run["id"]
     run = {**run, "updated_at": utc_now_iso()}
-    pipe = r.pipeline(transaction=True)
-    pipe.set(plan_run_key(cfg, run_id), _dump(run))
-    pipe.sadd(plan_runs_index(cfg), run_id)
-    if run.get("status") in _ACTIVE_PLAN_STATUSES:
-        pipe.sadd(active_plan_runs_key(cfg), run_id)
-    else:
-        pipe.srem(active_plan_runs_key(cfg), run_id)
-    pipe.execute()
+    docstore.put(
+        cfg,
+        plan_runs_table,
+        {**run, "created_at": run.get("created_at") or run.get("started_at") or run["updated_at"]},
+        plan_id=str(run.get("plan_id") or ""),
+        status=str(run.get("status") or ""),
+        started_at=str(run.get("started_at") or ""),
+    )
     return run
 
 
@@ -1395,12 +1363,7 @@ def tick_scheduled_plan_runs(
             break
         try:
             start_fn(plan, location)
-            _save_entity(
-                r,
-                cfg,
-                key=plan_key(cfg, plan["id"]),
-                index=plans_index(cfg),
-                entity_id=plan["id"],
+            _save_entity(cfg, plans_table, entity_id=plan["id"],
                 data={**plan, "last_scheduled_run_at": utc_now_iso()},
             )
             started += 1
@@ -1689,7 +1652,7 @@ def _start_plan_run_unlocked(
         if plan.get("verification") == PlanVerification.VERIFIED.value
         else plan.get("verification", PlanVerification.NOT_VERIFIED.value),
     }
-    _save_entity(r, cfg, key=plan_key(cfg, plan["id"]), index=plans_index(cfg), entity_id=plan["id"], data=plan_update)
+    _save_entity(cfg, plans_table, entity_id=plan["id"], data=plan_update)
     return run
 
 
@@ -1707,18 +1670,15 @@ def advance_plan_runs(
         job_key_fn = default_job_key
 
     touched = 0
-    active_ids = list(r.smembers(active_plan_runs_key(cfg)) or [])
-    for run_id in active_ids:
+    for run_id in active_plan_run_ids(cfg):
         run = get_plan_run(r, cfg, run_id)
         if not run:
-            r.srem(active_plan_runs_key(cfg), run_id)
             continue
         status = run.get("status")
         if status == PlanRunStatus.STARTING.value:
             # Still initializing — do not treat empty job lists as completion.
             continue
         if status != PlanRunStatus.RUNNING.value:
-            r.srem(active_plan_runs_key(cfg), run_id)
             continue
 
         idx = int(run.get("current_group_index") or 0)
@@ -1925,12 +1885,7 @@ def _finalize_plan_run_report(
         run = {**run, "report_id": rep["id"], "rto_sec": (rep.get("meta") or {}).get("rto_sec")}
         save_plan_run(r, cfg, run)
         if plan:
-            _save_entity(
-                r,
-                cfg,
-                key=plan_key(cfg, plan["id"]),
-                index=plans_index(cfg),
-                entity_id=plan["id"],
+            _save_entity(cfg, plans_table, entity_id=plan["id"],
                 data={**plan, "last_run_report_id": rep["id"]},
             )
     except Exception:
@@ -2083,12 +2038,7 @@ def apply_assurance_from_run(
         "assurance_detail": detail,
         "last_run_at": plan.get("last_run_at") or run.get("finished_at") or utc_now_iso(),
     }
-    saved = _save_entity(
-        r,
-        cfg,
-        key=plan_key(cfg, plan["id"]),
-        index=plans_index(cfg),
-        entity_id=plan["id"],
+    saved = _save_entity(cfg, plans_table, entity_id=plan["id"],
         data=updated,
     )
     try:
@@ -2145,8 +2095,8 @@ def assurance_dashboard(
     # Active assurance drills overlay UNKNOWN while a run is in flight.
     active_by_plan: dict[str, dict[str, Any]] = {}
     try:
-        for rid in r.smembers(active_plan_runs_key(cfg)) or []:
-            run = get_plan_run(r, cfg, str(rid))
+        for rid in active_plan_run_ids(cfg):
+            run = get_plan_run(r, cfg, rid)
             if not run or run.get("status") not in _ACTIVE_PLAN_STATUSES:
                 continue
             if not run.get("drill"):
@@ -2437,62 +2387,80 @@ def teardown_plan_run(
     return run
 
 
-def cleanup_key(cfg: dict[str, Any], batch_id: str) -> str:
-    from app.pve_client import normalize_batch_id
-
+def cleanup_key_prefix(cfg: dict[str, Any]) -> str:
+    """Redis key prefix of cleanup progress hashes in 0.4.x (read by the importer)."""
     prefix = str((cfg.get("redis") or {}).get("job_key_prefix") or "restore:job:")
     base = prefix.rsplit("job:", 1)[0] if "job:" in prefix else "restore:"
-    return f"{base}cleanup:{normalize_batch_id(batch_id)}"
+    return f"{base}cleanup:"
+
+
+
+def _cleanup_ttl_sec(cfg: dict[str, Any]) -> int:
+    return int((cfg.get("worker") or {}).get("job_ttl_sec") or 1209600)
 
 
 def get_cleanup_progress(r: redis.Redis, cfg: dict[str, Any], batch_id: str) -> dict[str, Any] | None:
-    import json
+    from app.pve_client import normalize_batch_id
 
-    raw = r.hgetall(cleanup_key(cfg, batch_id)) or {}
-    if not raw:
+    want = normalize_batch_id(str(batch_id or "")) or str(batch_id or "")
+    with db.engine(cfg).connect() as conn:
+        row = conn.execute(
+            select(cleanups_table.c.data, cleanups_table.c.expires_at).where(cleanups_table.c.id == want)
+        ).first()
+    if not row or (row.expires_at and row.expires_at <= utc_now_iso()):
         return None
-    results_raw = raw.get("results") or "[]"
-    try:
-        results = json.loads(results_raw) if isinstance(results_raw, str) else results_raw
-    except (TypeError, ValueError, json.JSONDecodeError):
-        results = []
+    data = dict(row.data)
+    results = data.get("results")
     return {
-        "batch_id": raw.get("batch_id") or batch_id,
-        "batch_tag": raw.get("batch_tag") or "",
-        "status": raw.get("status") or "",
-        "pve_cluster_id": raw.get("pve_cluster_id") or "",
-        "plan_run_id": raw.get("plan_run_id") or "",
+        "batch_id": data.get("batch_id") or batch_id,
+        "batch_tag": data.get("batch_tag") or "",
+        "status": data.get("status") or "",
+        "pve_cluster_id": data.get("pve_cluster_id") or "",
+        "plan_run_id": data.get("plan_run_id") or "",
         "results": results if isinstance(results, list) else [],
-        "error": raw.get("error") or "",
-        "started_at": raw.get("started_at") or "",
-        "finished_at": raw.get("finished_at") or "",
-        "updated_at": raw.get("updated_at") or "",
+        "error": data.get("error") or "",
+        "started_at": data.get("started_at") or "",
+        "finished_at": data.get("finished_at") or "",
+        "updated_at": data.get("updated_at") or "",
     }
 
 
 def _save_cleanup_progress(r: redis.Redis, cfg: dict[str, Any], progress: dict[str, Any]) -> None:
-    import json
+    from datetime import timedelta
 
     from app.pve_client import batch_tag_for_id, normalize_batch_id
 
     batch_id = normalize_batch_id(str(progress.get("batch_id") or ""))
-    key = cleanup_key(cfg, batch_id)
-    mapping = {
+    now = datetime.now(timezone.utc)
+    data = {
         "batch_id": batch_id,
         "batch_tag": str(progress.get("batch_tag") or batch_tag_for_id(batch_id)),
         "status": str(progress.get("status") or ""),
         "pve_cluster_id": str(progress.get("pve_cluster_id") or ""),
         "plan_run_id": str(progress.get("plan_run_id") or ""),
-        "results": json.dumps(progress.get("results") or []),
+        "results": list(progress.get("results") or []),
         "error": str(progress.get("error") or ""),
         "started_at": str(progress.get("started_at") or ""),
         "finished_at": str(progress.get("finished_at") or ""),
-        "updated_at": utc_now_iso(),
+        "updated_at": now.isoformat(),
     }
-    r.hset(key, mapping=mapping)
-    ttl = int((cfg.get("worker") or {}).get("job_ttl_sec") or 1209600)
-    if ttl > 0:
-        r.expire(key, ttl)
+    # Kept as long as the Redis hash was (worker.job_ttl_sec; 0 = forever).
+    ttl = _cleanup_ttl_sec(cfg)
+    expires_at = (now + timedelta(seconds=ttl)).isoformat() if ttl > 0 else None
+    with db.begin(cfg) as conn:
+        conn.execute(delete(cleanups_table).where(cleanups_table.c.expires_at <= now.isoformat()))
+        docstore.upsert(
+            conn,
+            cleanups_table,
+            {
+                "id": batch_id,
+                "plan_run_id": data["plan_run_id"],
+                "expires_at": expires_at,
+                "created_at": data["started_at"] or data["updated_at"],
+                "updated_at": data["updated_at"],
+                "data": data,
+            },
+        )
 
 
 def preview_cleanup_by_batch(

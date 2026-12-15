@@ -13,11 +13,13 @@ from app import audit, db, redis_import, reports
 class RedisSnapshot:
     """The few Redis reads the importer makes, over fixed data."""
 
-    def __init__(self, lists=None, strings=None, zsets=None, sets=None) -> None:
+    def __init__(self, lists=None, strings=None, zsets=None, sets=None, hashes=None, ttls=None) -> None:
         self.lists = lists or {}
         self.strings = strings or {}
         self.zsets = zsets or {}
         self.sets = sets or {}
+        self.hashes = hashes or {}
+        self.ttls = ttls or {}
         self.reads = 0
 
     def lrange(self, key: str, start: int, end: int) -> list[str]:
@@ -37,10 +39,21 @@ class RedisSnapshot:
         return ordered[start:] if end == -1 else ordered[start : end + 1]
 
     def smembers(self, key: str) -> set[str]:
-        return set(self.sets[key])
+        return set(self.sets.get(key, set()))
 
     def get(self, key: str) -> str | None:
         return self.strings.get(key)
+
+    def scan_iter(self, pattern: str, count: int = 0) -> list[str]:
+        import fnmatch
+
+        return [k for k in self.hashes if fnmatch.fnmatchcase(k, pattern)]
+
+    def hgetall(self, key: str) -> dict[str, str]:
+        return dict(self.hashes.get(key, {}))
+
+    def ttl(self, key: str) -> int:
+        return self.ttls.get(key, -1)
 
 
 def _report(rid: str, created_at: str, **extra: Any) -> str:
@@ -107,7 +120,7 @@ def test_postgres_urls_use_psycopg3_and_hide_password(monkeypatch: pytest.Monkey
 def test_upgrade_is_idempotent_and_reports_revision() -> None:
     db.upgrade({})
     db.upgrade({})
-    assert db.current_revision({}) == "0001"
+    assert db.current_revision({}) == "0002"
 
 
 def test_new_database_is_created_in_data_dir(monkeypatch: pytest.MonkeyPatch, tmp_path: Any) -> None:
@@ -124,7 +137,7 @@ def test_new_database_is_created_in_data_dir(monkeypatch: pytest.MonkeyPatch, tm
 def test_import_copies_audit_and_reports_once() -> None:
     snap = _snapshot()
     done = redis_import.import_all(snap, {})
-    assert done == {"audit": 2, "reports": 2}
+    assert done == {"audit": 2, "reports": 2, "groups": 0, "locations": 0, "plans": 0, "plan_runs": 0, "cleanups": 0}
 
     items = audit.list_audit({})
     assert [e["action"] for e in items] == ["plan.run", "restore.enqueue"]
@@ -138,7 +151,7 @@ def test_import_copies_audit_and_reports_once() -> None:
     reads = snap.reads
     assert redis_import.import_all(snap, {}) == {}
     assert snap.reads == reads
-    assert set(redis_import.imported({})) == {"audit", "reports"}
+    assert set(redis_import.imported({})) == set(redis_import.IMPORTERS)
 
 
 def test_imported_and_new_records_sort_by_time() -> None:
@@ -181,7 +194,7 @@ def test_failed_import_leaves_nothing_and_is_retried(monkeypatch: pytest.MonkeyP
     assert set(redis_import.imported({})) == {"audit"}
 
     monkeypatch.setitem(redis_import.IMPORTERS, "reports", redis_import._reports)
-    assert redis_import.import_all(_snapshot(), {}) == {"reports": 2}
+    assert redis_import.import_all(_snapshot(), {})["reports"] == 2
 
 
 def test_prepare_survives_unreachable_redis(capsys: pytest.CaptureFixture[str]) -> None:
@@ -234,8 +247,68 @@ def test_command_line_import_finishes(tmp_path: Any) -> None:
         [sys.executable, "-m", "app.db", "upgrade"], env=env, capture_output=True, text=True, timeout=60
     )
     assert out.returncode == 0, out.stderr
-    assert "revision 0001" in out.stdout
+    assert "revision 0002" in out.stdout
     out = subprocess.run(
         [sys.executable, "-m", "app.db", "import-redis"], env=env, capture_output=True, text=True, timeout=60
     )
     assert out.returncode != 0 and "Connection" in (out.stderr + out.stdout)
+
+
+def test_import_copies_plans_runs_and_cleanups() -> None:
+    from app import plans
+
+    def doc(**d: Any) -> str:
+        return json.dumps(d)
+
+    snap = RedisSnapshot(
+        sets={
+            "restore:groups": {"g1"},
+            "restore:locations": {"l1"},
+            "restore:plans": {"p1", "missing"},
+            "restore:planruns": {"run-old", "run-live"},
+        },
+        strings={
+            "restore:group:g1": doc(id="g1", name="Web", vmids=[101], created_at="2026-11-01T00:00:00+00:00"),
+            "restore:location:l1": doc(id="l1", name="DR", node="pve", storage="local-lvm", vmid_start=900),
+            "restore:plan:p1": doc(id="p1", name="App", group_ids=["g1"], location_id="l1", verification="VERIFIED"),
+            "restore:planrun:run-old": doc(id="run-old", plan_id="p1", status="COMPLETED", started_at="2026-11-02T00:00:00+00:00"),
+            "restore:planrun:run-live": doc(id="run-live", plan_id="p1", status="RUNNING", started_at="2026-11-03T00:00:00+00:00", drill=True),
+        },
+        hashes={
+            "restore:cleanup:abc123": {"batch_id": "abc123", "status": "completed", "results": json.dumps([{"vmid": 900, "ok": True}]), "plan_run_id": "run-old"},
+            "restore:cleanup:def456": {"batch_id": "def456", "status": "running", "results": "[]"},
+        },
+        ttls={"restore:cleanup:abc123": 3600},
+    )
+    done = redis_import.import_all(snap, {})
+    assert {k: done[k] for k in ("groups", "locations", "plans", "plan_runs", "cleanups")} == {
+        "groups": 1, "locations": 1, "plans": 1, "plan_runs": 2, "cleanups": 2,
+    }
+
+    assert plans.get_group(None, {}, "g1")["vmids"] == [101]
+    assert plans.get_location(None, {}, "l1")["vmid_start"] == 900
+    assert [p["id"] for p in plans.list_plans(None, {})] == ["p1"]
+    assert [run["id"] for run in plans.list_plan_runs(None, {}, plan_id="p1")] == ["run-live", "run-old"]
+    # The running run is found again without Redis's active set.
+    assert plans.find_running_plan_run(None, {})["id"] == "run-live"
+
+    kept = plans.get_cleanup_progress(None, {}, "abc123")
+    assert kept["results"] == [{"vmid": 900, "ok": True}] and kept["plan_run_id"] == "run-old"
+    from sqlalchemy import select
+
+    from app.tables import cleanups
+
+    with db.engine({}).connect() as conn:
+        expiry = dict(conn.execute(select(cleanups.c.id, cleanups.c.expires_at)).all())
+    assert expiry["def456"] is None
+    assert expiry["abc123"] > audit.utc_now_iso()
+
+
+def test_cleanup_progress_expires(monkeypatch: pytest.MonkeyPatch) -> None:
+    from app import plans
+
+    cfg = {"worker": {"job_ttl_sec": 1}}
+    plans._save_cleanup_progress(None, cfg, {"batch_id": "b1", "status": "completed", "results": [1]})
+    assert plans.get_cleanup_progress(None, cfg, "b1")["results"] == [1]
+    monkeypatch.setattr(plans, "utc_now_iso", lambda: "2999-01-01T00:00:00+00:00")
+    assert plans.get_cleanup_progress(None, cfg, "b1") is None

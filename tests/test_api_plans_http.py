@@ -73,10 +73,8 @@ def test_plans_check_run_cancel(
             "last_check_ok": True,
         }
         plans_module._save_entity(
-            r_in,
             cfg,
-            key=plans_module.plan_key(cfg, plan_id),
-            index=plans_module.plans_index(cfg),
+            plans_module.plans_table,
             entity_id=plan_id,
             data=updated,
         )

@@ -17,7 +17,16 @@ from typing import Any, Callable
 from sqlalchemy import insert, select
 
 from app import db
-from app.tables import audit_events, redis_imports, reports
+from app.tables import (
+    audit_events,
+    cleanups,
+    plan_groups,
+    plan_locations,
+    plan_runs,
+    plans,
+    redis_imports,
+    reports,
+)
 
 log = logging.getLogger("restore-db")
 
@@ -93,10 +102,142 @@ def _reports(r: Any, cfg: dict[str, Any], conn: Any) -> int:
     return len(rows)
 
 
+def _existing(conn: Any, table: Any) -> set[str]:
+    return {str(v) for v in conn.execute(select(table.c.id)).scalars()}
+
+
+def _documents(r: Any, index: str, key_fn: Callable[[str], str]) -> list[dict[str, Any]]:
+    """JSON documents listed in a Redis set index, as app.plans stored them."""
+    out = []
+    for doc_id in sorted(r.smembers(index) or []):
+        data = _loads(r.get(key_fn(doc_id)))
+        if data:
+            out.append({**data, "id": str(data.get("id") or doc_id)})
+    return out
+
+
+def _document_row(data: dict[str, Any], **columns: Any) -> dict[str, Any]:
+    updated = str(data.get("updated_at") or data.get("created_at") or _now())
+    return {
+        "id": data["id"],
+        "created_at": str(data.get("created_at") or updated),
+        "updated_at": updated,
+        "data": data,
+        **columns,
+    }
+
+
+def _plan_documents(kind: str, table: Any) -> Callable[[Any, dict[str, Any], Any], int]:
+    def run(r: Any, cfg: dict[str, Any], conn: Any) -> int:
+        from app import plans as p
+
+        index_fn, key_fn = {
+            "groups": (p.groups_index, p.group_key),
+            "locations": (p.locations_index, p.location_key),
+            "plans": (p.plans_index, p.plan_key),
+        }[kind]
+        have = _existing(conn, table)
+        rows = [
+            _document_row(doc)
+            for doc in _documents(r, index_fn(cfg), lambda i: key_fn(cfg, i))
+            if doc["id"] not in have
+        ]
+        if rows:
+            conn.execute(insert(table), rows)
+        return len(rows)
+
+    return run
+
+
+def _plan_runs(r: Any, cfg: dict[str, Any], conn: Any) -> int:
+    from app import plans as p
+
+    have = _existing(conn, plan_runs)
+    rows = []
+    for run in _documents(r, p.plan_runs_index(cfg), lambda i: p.plan_run_key(cfg, i)):
+        if run["id"] in have:
+            continue
+        rows.append(
+            _document_row(
+                {**run, "created_at": run.get("created_at") or run.get("started_at") or run.get("updated_at") or _now()},
+                plan_id=str(run.get("plan_id") or ""),
+                status=str(run.get("status") or ""),
+                started_at=str(run.get("started_at") or ""),
+            )
+        )
+    if rows:
+        conn.execute(insert(plan_runs), rows)
+    return len(rows)
+
+
+def _cleanups(r: Any, cfg: dict[str, Any], conn: Any) -> int:
+    """Cleanup progress hashes, keeping the time they had left before expiring."""
+    from datetime import timedelta
+
+    from app import plans as p
+    from app.pve_client import normalize_batch_id
+
+    prefix = p.cleanup_key_prefix(cfg)
+    have = _existing(conn, cleanups)
+    now = datetime.now(timezone.utc)
+    rows = []
+    for key in sorted(r.scan_iter(f"{prefix}*", count=200)):
+        raw = r.hgetall(key) or {}
+        try:
+            # The id the app looks cleanups up by (lower-case hex).
+            batch_id = normalize_batch_id(str(raw.get("batch_id") or str(key)[len(prefix):]))
+        except ValueError:
+            continue
+        if not raw or batch_id in have:
+            continue
+        results = _loads_list(raw.get("results"))
+        data = {
+            "batch_id": batch_id,
+            "batch_tag": str(raw.get("batch_tag") or ""),
+            "status": str(raw.get("status") or ""),
+            "pve_cluster_id": str(raw.get("pve_cluster_id") or ""),
+            "plan_run_id": str(raw.get("plan_run_id") or ""),
+            "results": results,
+            "error": str(raw.get("error") or ""),
+            "started_at": str(raw.get("started_at") or ""),
+            "finished_at": str(raw.get("finished_at") or ""),
+            "updated_at": str(raw.get("updated_at") or _now()),
+        }
+        ttl = r.ttl(key)
+        expires_at = (now + timedelta(seconds=int(ttl))).isoformat() if ttl and int(ttl) > 0 else None
+        rows.append(
+            {
+                "id": batch_id,
+                "plan_run_id": data["plan_run_id"],
+                "expires_at": expires_at,
+                "created_at": data["started_at"] or data["updated_at"],
+                "updated_at": data["updated_at"],
+                "data": data,
+            }
+        )
+        have.add(batch_id)
+    if rows:
+        conn.execute(insert(cleanups), rows)
+    return len(rows)
+
+
+def _loads_list(raw: Any) -> list[Any]:
+    try:
+        data = json.loads(raw) if isinstance(raw, str) else raw
+    except (TypeError, ValueError):
+        return []
+    return data if isinstance(data, list) else []
+
+
 # Order matters once later kinds refer to earlier ones.
 IMPORTERS: dict[str, Callable[[Any, dict[str, Any], Any], int]] = {
     "audit": _audit,
     "reports": _reports,
+    "groups": _plan_documents("groups", plan_groups),
+    "locations": _plan_documents("locations", plan_locations),
+    "plans": _plan_documents("plans", plans),
+    "plan_runs": _plan_runs,
+    "cleanups": _cleanups,
 }
 
 

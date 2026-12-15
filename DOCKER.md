@@ -109,7 +109,7 @@ Lab Netdata install script: `deploy/observability/install-netdata-pve.sh`. Full 
 
 ## Record store (SQLite or Postgres)
 
-Records move from Redis into a SQL database, a few kinds per release. In this version: the **audit log** and **reports**. Plans and jobs follow.
+Records move from Redis into a SQL database. In SQL now: the **audit log**, **reports**, **plans**, inventory **groups**, **locations**, **plan runs** and **cleanup progress**. Jobs follow; until then Redis holds jobs, the queue and short-lived locks and caches.
 
 Pick the database when you deploy:
 
@@ -119,13 +119,13 @@ Pick the database when you deploy:
 
 The api and the worker apply schema migrations when they start. If the database cannot be reached or migrated, they exit and Compose restarts them.
 
-**Upgrading from 0.4.x.** On the first start, the api (or the worker) copies the audit log and reports from Redis into the database, once per kind; the Redis keys are left in place. If Redis is unreachable then, the copy is retried at the next start. To run it by hand: `docker compose exec api python -m app.db import-redis`. `python -m app.db status` shows the database, its schema revision and what was imported.
+**Upgrading from 0.4.x.** On the first start, the api (or the worker) copies those records from Redis into the database, once per kind; the Redis keys are left in place. If Redis is unreachable then, the copy is retried at the next start. To run it by hand: `docker compose exec api python -m app.db import-redis`. `python -m app.db status` shows the database, its schema revision and what was imported.
 
-**Backups.** SQLite: back up the `restore-data` volume (stop the api and worker, or use `sqlite3 restore-engine.db ".backup copy.db"`). Postgres: `pg_dump`. Keep backing up Redis too until plans and jobs have moved.
+**Backups.** SQLite: back up the `restore-data` volume (stop the api and worker, or use `sqlite3 restore-engine.db ".backup copy.db"`). Postgres: `pg_dump`. Keep backing up Redis too until jobs have moved.
 
 ## Redis durability and workers
 
-Compose mounts a named volume **`redis-data`** on the bundled Redis service and enables AOF (`--appendonly yes`) so plan inventory and jobs survive container restarts.
+Compose mounts a named volume **`redis-data`** on the bundled Redis service and enables AOF (`--appendonly yes`) so jobs and the queue survive container restarts.
 
 **Run one or more workers safely.** Concurrent restore slots are counted in Redis (`restore:concurrency:slots`), so multiple worker replicas share the same `worker.max_concurrent_restores` cap. Prefer a single worker unless you intentionally scale out; the Compose worker healthcheck watches the Redis heartbeat key.
 

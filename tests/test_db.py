@@ -191,7 +191,8 @@ def test_prepare_survives_unreachable_redis(capsys: pytest.CaptureFixture[str]) 
 
     db.prepare({}, Down())
     err = capsys.readouterr().err
-    assert "restore-engine: database sqlite" in err
+    # The startup line names the database in use (SQLite here, Postgres in CI).
+    assert f"restore-engine: database {db.safe_url(db.database_url({}))}" in err
     assert "will be retried" in err
     assert redis_import.imported({}) == {}
     audit.append_audit({}, action="still works")

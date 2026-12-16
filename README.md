@@ -224,6 +224,8 @@ Infrastructure metrics (Grafana, Netdata, PVE/PBS OpenTelemetry): **[docs/infra-
 
 Upgrading from 0.4.x (records move from Redis to SQLite or Postgres): **[docs/UPGRADING.md](docs/UPGRADING.md)**.
 
+Add-ons (sign-in backends, extra permissions, pages, audit forwarding): **[docs/EXTENSIONS.md](docs/EXTENSIONS.md)**.
+
 ## Production checklist
 
 Lab defaults favor convenience. For anything beyond a closed lab:

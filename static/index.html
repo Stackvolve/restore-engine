@@ -161,6 +161,7 @@
     .banner.warn { background: #3d321a; border: 1px solid #6a552d; color: #ffe6a8; }
     label.check { display: flex; align-items: center; gap: 0.5rem; margin: 0.5rem 0; font-size: 0.9rem; }
     #login-panel { max-width: 22rem; margin: 4rem auto; }
+    #login-sso { color: var(--accent); font-size: 0.85rem; align-self: center; }
     .hint { font-size: 0.8rem; color: var(--muted); margin-top: -0.35rem; margin-bottom: 0.75rem; }
     textarea.diag-bundle {
       width: 100%;
@@ -603,7 +604,8 @@
       color: var(--muted);
       padding: 0.7rem 0.55rem 0.3rem;
     }
-    .app-sidebar-nav button.nav {
+    .app-sidebar-nav button.nav,
+    .app-sidebar-nav a.nav {
       display: flex;
       align-items: center;
       gap: 0.55rem;
@@ -617,6 +619,8 @@
       font-size: 0.84rem;
       font-weight: 550;
     }
+    .app-sidebar-nav a.nav { text-decoration: none; box-sizing: border-box; }
+    .app-sidebar-nav a.nav:hover,
     .app-sidebar-nav button.nav:hover {
       color: var(--text);
       background: rgba(255,255,255,0.04);
@@ -1131,12 +1135,17 @@
     <main>
       <div class="card" id="login-panel">
         <h2>Sign in</h2>
-        <p class="hint">Use the password from <code>ui.password</code> in <code>config.yaml</code>.</p>
+        <p class="hint" id="login-hint">Use the password from <code>ui.password</code> in <code>config.yaml</code>.</p>
         <div id="login-banner" class="banner err"></div>
+        <div id="login-username-row" class="hidden">
+          <label for="login-username">Username</label>
+          <input type="text" id="login-username" autocomplete="username" />
+        </div>
         <label for="login-password">Password</label>
         <input type="password" id="login-password" autocomplete="current-password" />
         <div class="actions">
           <button type="button" class="primary" id="btn-login">Sign in</button>
+          <a class="hidden" id="login-sso" href="#">Sign in with SSO</a>
         </div>
       </div>
     </main>
@@ -1168,6 +1177,9 @@
           <div class="sidebar-section-label">System</div>
           <button type="button" class="nav" id="nav-credentials" title="Settings"><span class="nav-ico">⚙</span><span class="nav-label">Settings</span></button>
           <button type="button" class="nav" id="nav-help" title="Help"><span class="nav-ico">?</span><span class="nav-label">Help</span></button>
+          <div id="nav-extensions" class="hidden">
+            <div class="sidebar-section-label">Extensions</div>
+          </div>
         </nav>
         <div class="app-sidebar-foot">
           <button type="button" class="secondary tiny" id="btn-sidebar-collapse" title="Collapse sidebar"><span class="sidebar-collapse-label">Collapse</span><span class="nav-ico" aria-hidden="true">«</span></button>
@@ -3288,12 +3300,50 @@
       }
     }
 
+    // Sign-in form from the auth backend (an add-on may ask for a username or offer SSO).
+    function applyLoginForm(login) {
+      const form = login || {};
+      const fields = form.fields || ["password"];
+      document.getElementById("login-username-row").classList.toggle("hidden", !fields.includes("username"));
+      if (form.hint) document.getElementById("login-hint").textContent = form.hint;
+      const sso = document.getElementById("login-sso");
+      const ssoUrl = String(form.sso_url || "");
+      // Same-origin paths only: the URL comes from the server's auth backend.
+      const usable = ssoUrl.startsWith("/") && !ssoUrl.startsWith("//");
+      sso.classList.toggle("hidden", !usable);
+      if (usable) sso.setAttribute("href", ssoUrl);
+    }
+
+    // Sidebar links added by add-ons, already filtered by the caller's permissions.
+    function renderExtensionNav(items) {
+      const box = document.getElementById("nav-extensions");
+      box.querySelectorAll("a.nav").forEach((el) => el.remove());
+      const list = (items || []).filter((i) => String(i.url || "").startsWith("/") && !String(i.url).startsWith("//"));
+      list.forEach((item) => {
+        const a = document.createElement("a");
+        a.className = "nav";
+        a.href = item.url;
+        a.title = item.label;
+        const ico = document.createElement("span");
+        ico.className = "nav-ico";
+        ico.textContent = "◇";
+        const label = document.createElement("span");
+        label.className = "nav-label";
+        label.textContent = item.label;
+        a.append(ico, label);
+        box.appendChild(a);
+      });
+      box.classList.toggle("hidden", list.length === 0);
+    }
+
     async function initAuth() {
       const status = await api("/api/auth/status");
       if (!status.authenticated) {
+        applyLoginForm(status.login);
         showLogin();
         return;
       }
+      renderExtensionNav(status.nav);
       credentialsVerified = !!status.credentials_verified;
       showApp();
       refreshHealth();
@@ -3316,9 +3366,12 @@
 
     document.getElementById("btn-login").onclick = async () => {
       const pw = document.getElementById("login-password").value;
+      const userRow = document.getElementById("login-username-row");
+      const creds = { password: pw };
+      if (!userRow.classList.contains("hidden")) creds.username = document.getElementById("login-username").value;
       const lb = document.getElementById("login-banner");
       try {
-        await api("/api/auth/login", { method: "POST", body: JSON.stringify({ password: pw }) });
+        await api("/api/auth/login", { method: "POST", body: JSON.stringify(creds) });
         banner(lb, "ok", "");
         lb.classList.remove("show");
         await initAuth();

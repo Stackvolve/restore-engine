@@ -42,6 +42,10 @@ def append_audit(
     with db.begin(cfg) as conn:
         conn.execute(insert(audit_events).values(**entry))
         _trim(conn, _audit_retain(cfg))
+    # Add-on audit sinks (e.g. SIEM export) see each stored entry.
+    from app.extensions import registry
+
+    registry.emit_audit(entry)
     return entry
 
 

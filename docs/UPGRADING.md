@@ -1,6 +1,10 @@
 # Upgrading restore-engine
 
-## 0.5.x to the next release: per-route permissions
+## 0.5.x to 0.6.0
+
+0.6.0 adds per-route permissions and an extension seam for add-ons. There is no database migration and no new required setting: replace the files and the image as for any release, and set `RESTORE_ENGINE_IMAGE_TAG` to `0.6.0` (or remove it) if you pinned it in `.env`. Signed-in UI sessions stay signed in.
+
+### Per-route permissions
 
 Each API route now requires a permission, and API tokens get it from their role:
 
@@ -9,6 +13,13 @@ Each API route now requires a permission, and API tokens get it from their role:
 - The UI session is unchanged: it can do everything.
 
 See the role table in the [README](../README.md#api-tokens).
+
+### Extensions
+
+Add-ons can now replace sign-in, add permissions, pages and menu items, and forward audit entries. See [EXTENSIONS.md](EXTENSIONS.md). Without an add-on installed nothing changes. Two additions you may notice:
+
+- `GET /version` and `GET /api/auth/status` report `edition` (`community` unless an add-on sets it).
+- `RESTORE_ENGINE_EXTENSIONS` (`all`, `none` or a list of add-on names) chooses which installed add-ons load. Unset means all; with none installed it has no effect.
 
 ## 0.4.x to 0.5.0
 

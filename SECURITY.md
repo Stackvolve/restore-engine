@@ -31,7 +31,7 @@ restore-engine is an **infrastructure admin tool** with a **trusted-operator** s
 - Set **`ui.secure_cookie: true`** when the UI is served over HTTPS (reverse proxy), so the session cookie is never sent over plain HTTP. The cookie is `SameSite=Lax`.
 - **`/health`** returns only Redis reachability to anonymous callers. PBS/PVE checks and their details need a session or API token, and are cached for 15 seconds, so anonymous requests cannot make the engine log in to PBS or PVE.
 - **`/docs`** and **`/openapi.json`** need a session or API token.
-- Optional API tokens (`ui.api_tokens`) with operator (full) or viewer (read-only) roles.
+- Optional API tokens (`ui.api_tokens`) with admin, operator (everything but changing Settings) or viewer (read-only) roles. Every API route requires a named permission (`app/auth.py`); a test fails if a route lacks one.
 - **`ui.session_secret` is always required** (cookie sessions stay enabled even for token-only deployments). **Startup fails** if it is missing, too short (<32), or a placeholder from an example config (the value shipped in `config.docker.example.yaml` is refused).
 - **Startup fails** if `ui.password` is still a placeholder from the example config.
 - An API token with an unknown `role` is refused, not treated as operator.

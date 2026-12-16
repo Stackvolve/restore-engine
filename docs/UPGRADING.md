@@ -1,5 +1,15 @@
 # Upgrading restore-engine
 
+## 0.5.x to the next release: per-route permissions
+
+Each API route now requires a permission, and API tokens get it from their role:
+
+- **`operator` tokens can no longer change Settings** (`PUT /api/ui/credentials`, `POST /api/ui/test/*`). If a script uses an operator token for that, give its token `role: admin`. Everything else operators did still works, including worker tuning (`PATCH /api/ui/worker`).
+- **`viewer` tokens can now use read-only POST calls** (plan members preview, cleanup preview, backup tag and size lookups) and are refused everything else with 403, as before.
+- The UI session is unchanged: it can do everything.
+
+See the role table in the [README](../README.md#api-tokens).
+
 ## 0.4.x to 0.5.0
 
 0.5.0 moves records out of Redis into a SQL database: restore jobs and their logs, the audit log, reports, plans, groups, locations, plan runs and cleanup progress. SQLite is the default and needs no setup. Postgres is optional. Redis now holds only the job queue and coordination: the pause flag, the worker heartbeat, short-lived locks and the tag cache.

@@ -61,7 +61,7 @@ Also CRUD under `/api/groups`, `/api/locations`, `/api/plans` (POST/PUT/DELETE).
 | Code | Meaning |
 | --- | --- |
 | 401 | Missing/bad token |
-| 403 | Viewer on mutate, or cleanup disabled (`plan_run_cleanup_enabled`) |
+| 403 | Token role lacks the route's permission (detail names it), or cleanup disabled (`plan_run_cleanup_enabled`) |
 | 400 | Validation (storage, isolation, overwrite confirm, unverified plan, bad batch_id) |
 | 409 | Another plan run already RUNNING |
 | 404 | Unknown plan/job/run |

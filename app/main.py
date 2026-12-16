@@ -24,6 +24,16 @@ from starlette.middleware.sessions import SessionMiddleware
 from app import db
 from app import ui as ui_module
 from app import plans as plans_module
+from app.auth import (
+    AUDIT_VIEW,
+    CLEANUP_RUN,
+    JOBS_MANAGE,
+    PLANS_EDIT,
+    PLANS_RUN,
+    RESTORE_RUN,
+    VIEW,
+    requires,
+)
 from app.client_errors import public_error_message
 from app.login_security import is_password_hash
 from app import jobstore
@@ -467,7 +477,7 @@ class JobRecord(BaseModel):
 api = APIRouter(prefix="/api", tags=["api"], dependencies=[Depends(require_ui_session)])
 
 
-@api.get("/backups")
+@api.get("/backups", dependencies=[Depends(requires(VIEW))])
 def list_backups(offset: int = 0, limit: int | None = None) -> Any:
     cfg = load_config()
     rows = list_vm_backups(cfg)
@@ -487,7 +497,7 @@ def list_backups(offset: int = 0, limit: int | None = None) -> Any:
     return paginate(rows, offset=offset, limit=limit)
 
 
-@api.get("/restore-defaults")
+@api.get("/restore-defaults", dependencies=[Depends(requires(VIEW))])
 def restore_defaults(
     proxmox_node: str | None = None,
     cluster_id: str | None = None,
@@ -554,7 +564,7 @@ def _require_storage_selection(
     return default, by_node
 
 
-@api.post("/jobs/restore-selected")
+@api.post("/jobs/restore-selected", dependencies=[Depends(requires(RESTORE_RUN))])
 def restore_selected(request: Request, body: RestoreSelectedRequest) -> dict[str, Any]:
     cfg = load_config()
     r = redis_client()
@@ -655,7 +665,7 @@ class ResolveTagsRequest(BaseModel):
     force: bool = False
 
 
-@api.post("/backups/resolve-tags")
+@api.post("/backups/resolve-tags", dependencies=[Depends(requires(VIEW))])
 def resolve_backup_tags(body: ResolveTagsRequest) -> dict[str, Any]:
     cfg = load_config()
     px = cfg.get("proxmox") or {}
@@ -678,7 +688,7 @@ class EstimateSizeRequest(BaseModel):
 _ESTIMATE_SIZE_MAX = 20
 
 
-@api.post("/backups/estimate-size")
+@api.post("/backups/estimate-size", dependencies=[Depends(requires(VIEW))])
 def estimate_backup_sizes(body: EstimateSizeRequest) -> dict[str, Any]:
     """On-demand non-zero / virtual size from PBS ``.fidx`` (cached in Redis)."""
     ids = [b.strip() for b in (body.backup_ids or []) if isinstance(b, str) and b.strip()]
@@ -723,14 +733,14 @@ def estimate_backup_sizes(body: EstimateSizeRequest) -> dict[str, Any]:
     return {"estimates": estimates, "errors": errors}
 
 
-@api.get("/infra/metrics")
+@api.get("/infra/metrics", dependencies=[Depends(requires(VIEW))])
 def infra_metrics() -> dict[str, Any]:
     """CPU/RAM/(optional) net snapshot from PVE/PBS APIs; includes Grafana embed config."""
     cfg = load_config()
     return collect_infra_snapshot(cfg)
 
 
-@api.get("/infra/monitoring")
+@api.get("/infra/monitoring", dependencies=[Depends(requires(VIEW))])
 def infra_monitoring_config() -> dict[str, Any]:
     """Grafana embed URLs and monitoring flags (no live scrape)."""
     cfg = load_config()
@@ -769,7 +779,7 @@ def _latest_per_vmid(rows: list[dict[str, Any]], cutoff: str) -> list[dict[str, 
     return list(best.values())
 
 
-@api.post("/jobs/restore-tag-group")
+@api.post("/jobs/restore-tag-group", dependencies=[Depends(requires(RESTORE_RUN))])
 def restore_tag_group(body: RestoreTagGroupRequest) -> dict[str, Any]:
     cfg = load_config()
     r = redis_client()
@@ -944,13 +954,13 @@ def _http_value_error(exc: ValueError) -> HTTPException:
     return HTTPException(status_code=400, detail=str(exc))
 
 
-@api.get("/groups")
+@api.get("/groups", dependencies=[Depends(requires(VIEW))])
 def api_list_groups() -> list[dict[str, Any]]:
     cfg = load_config()
     return plans_module.list_groups(redis_client(), cfg)
 
 
-@api.post("/groups")
+@api.post("/groups", dependencies=[Depends(requires(PLANS_EDIT))])
 def api_create_group(body: GroupUpsert) -> dict[str, Any]:
     cfg = load_config()
     try:
@@ -959,7 +969,7 @@ def api_create_group(body: GroupUpsert) -> dict[str, Any]:
         raise _http_value_error(exc) from exc
 
 
-@api.get("/groups/{group_id}")
+@api.get("/groups/{group_id}", dependencies=[Depends(requires(VIEW))])
 def api_get_group(group_id: str) -> dict[str, Any]:
     cfg = load_config()
     data = plans_module.get_group(redis_client(), cfg, group_id)
@@ -968,7 +978,7 @@ def api_get_group(group_id: str) -> dict[str, Any]:
     return data
 
 
-@api.put("/groups/{group_id}")
+@api.put("/groups/{group_id}", dependencies=[Depends(requires(PLANS_EDIT))])
 def api_update_group(group_id: str, body: GroupUpsert) -> dict[str, Any]:
     cfg = load_config()
     try:
@@ -979,7 +989,7 @@ def api_update_group(group_id: str, body: GroupUpsert) -> dict[str, Any]:
         raise _http_value_error(exc) from exc
 
 
-@api.delete("/groups/{group_id}")
+@api.delete("/groups/{group_id}", dependencies=[Depends(requires(PLANS_EDIT))])
 def api_delete_group(group_id: str) -> dict[str, str]:
     cfg = load_config()
     if not plans_module.delete_group(redis_client(), cfg, group_id):
@@ -987,13 +997,13 @@ def api_delete_group(group_id: str) -> dict[str, str]:
     return {"status": "deleted"}
 
 
-@api.get("/locations")
+@api.get("/locations", dependencies=[Depends(requires(VIEW))])
 def api_list_locations() -> list[dict[str, Any]]:
     cfg = load_config()
     return plans_module.list_locations(redis_client(), cfg)
 
 
-@api.post("/locations")
+@api.post("/locations", dependencies=[Depends(requires(PLANS_EDIT))])
 def api_create_location(body: LocationUpsert) -> dict[str, Any]:
     cfg = load_config()
     try:
@@ -1002,7 +1012,7 @@ def api_create_location(body: LocationUpsert) -> dict[str, Any]:
         raise _http_value_error(exc) from exc
 
 
-@api.get("/locations/{location_id}")
+@api.get("/locations/{location_id}", dependencies=[Depends(requires(VIEW))])
 def api_get_location(location_id: str) -> dict[str, Any]:
     cfg = load_config()
     data = plans_module.get_location(redis_client(), cfg, location_id)
@@ -1011,7 +1021,7 @@ def api_get_location(location_id: str) -> dict[str, Any]:
     return data
 
 
-@api.put("/locations/{location_id}")
+@api.put("/locations/{location_id}", dependencies=[Depends(requires(PLANS_EDIT))])
 def api_update_location(location_id: str, body: LocationUpsert) -> dict[str, Any]:
     cfg = load_config()
     try:
@@ -1022,7 +1032,7 @@ def api_update_location(location_id: str, body: LocationUpsert) -> dict[str, Any
         raise _http_value_error(exc) from exc
 
 
-@api.delete("/locations/{location_id}")
+@api.delete("/locations/{location_id}", dependencies=[Depends(requires(PLANS_EDIT))])
 def api_delete_location(location_id: str) -> dict[str, str]:
     cfg = load_config()
     if not plans_module.delete_location(redis_client(), cfg, location_id):
@@ -1030,13 +1040,13 @@ def api_delete_location(location_id: str) -> dict[str, str]:
     return {"status": "deleted"}
 
 
-@api.get("/plans")
+@api.get("/plans", dependencies=[Depends(requires(VIEW))])
 def api_list_plans() -> list[dict[str, Any]]:
     cfg = load_config()
     return plans_module.list_plans(redis_client(), cfg)
 
 
-@api.post("/plans")
+@api.post("/plans", dependencies=[Depends(requires(PLANS_EDIT))])
 def api_create_plan(body: PlanUpsert) -> dict[str, Any]:
     cfg = load_config()
     r = redis_client()
@@ -1051,7 +1061,7 @@ def api_create_plan(body: PlanUpsert) -> dict[str, Any]:
         raise _http_value_error(exc) from exc
 
 
-@api.get("/plans/{plan_id}")
+@api.get("/plans/{plan_id}", dependencies=[Depends(requires(VIEW))])
 def api_get_plan(plan_id: str) -> dict[str, Any]:
     cfg = load_config()
     data = plans_module.get_plan(redis_client(), cfg, plan_id)
@@ -1060,7 +1070,7 @@ def api_get_plan(plan_id: str) -> dict[str, Any]:
     return data
 
 
-@api.put("/plans/{plan_id}")
+@api.put("/plans/{plan_id}", dependencies=[Depends(requires(PLANS_EDIT))])
 def api_update_plan(plan_id: str, body: PlanUpdate) -> dict[str, Any]:
     cfg = load_config()
     r = redis_client()
@@ -1082,7 +1092,7 @@ def api_update_plan(plan_id: str, body: PlanUpdate) -> dict[str, Any]:
         raise _http_value_error(exc) from exc
 
 
-@api.delete("/plans/{plan_id}")
+@api.delete("/plans/{plan_id}", dependencies=[Depends(requires(PLANS_EDIT))])
 def api_delete_plan(plan_id: str) -> dict[str, str]:
     cfg = load_config()
     if not plans_module.delete_plan(redis_client(), cfg, plan_id):
@@ -1090,7 +1100,7 @@ def api_delete_plan(plan_id: str) -> dict[str, str]:
     return {"status": "deleted"}
 
 
-@api.post("/plans/{plan_id}/check")
+@api.post("/plans/{plan_id}/check", dependencies=[Depends(requires(PLANS_EDIT))])
 def api_check_plan(plan_id: str, body: PlanCheckRequest | None = None) -> dict[str, Any]:
     """Run readiness checks and update plan verification / last_check."""
     cfg = load_config()
@@ -1155,7 +1165,7 @@ def _member_preview_row(row: dict[str, Any]) -> dict[str, Any]:
     }
 
 
-@api.post("/plans/{plan_id}/members")
+@api.post("/plans/{plan_id}/members", dependencies=[Depends(requires(VIEW))])
 def api_preview_plan_members(plan_id: str, body: PlanMembersPreviewRequest) -> dict[str, Any]:
     """Resolve which VMs a plan run would restore (same membership as /run)."""
     cfg = load_config()
@@ -1206,7 +1216,7 @@ def api_preview_plan_members(plan_id: str, body: PlanMembersPreviewRequest) -> d
     }
 
 
-@api.post("/plans/{plan_id}/run")
+@api.post("/plans/{plan_id}/run", dependencies=[Depends(requires(PLANS_RUN))])
 def api_run_plan(plan_id: str, request: Request, body: PlanRunRequest) -> dict[str, Any]:
     cfg = load_config()
     r = redis_client()
@@ -1292,7 +1302,7 @@ def api_run_plan(plan_id: str, request: Request, body: PlanRunRequest) -> dict[s
     return plans_module.aggregate_plan_run(r, cfg, run)
 
 
-@api.get("/plan-runs")
+@api.get("/plan-runs", dependencies=[Depends(requires(VIEW))])
 def api_list_plan_runs(plan_id: str | None = None, limit: int = 50) -> list[dict[str, Any]]:
     cfg = load_config()
     r = redis_client()
@@ -1300,7 +1310,7 @@ def api_list_plan_runs(plan_id: str | None = None, limit: int = 50) -> list[dict
     return [plans_module.aggregate_plan_run(r, cfg, run) for run in runs]
 
 
-@api.get("/plan-runs/{run_id}")
+@api.get("/plan-runs/{run_id}", dependencies=[Depends(requires(VIEW))])
 def api_get_plan_run(run_id: str) -> dict[str, Any]:
     cfg = load_config()
     r = redis_client()
@@ -1310,7 +1320,7 @@ def api_get_plan_run(run_id: str) -> dict[str, Any]:
     return plans_module.aggregate_plan_run(r, cfg, run)
 
 
-@api.post("/plan-runs/{run_id}/cancel")
+@api.post("/plan-runs/{run_id}/cancel", dependencies=[Depends(requires(PLANS_RUN))])
 def api_cancel_plan_run(run_id: str) -> dict[str, Any]:
     """Cancel an active plan run (pending jobs + stop advancing groups)."""
     cfg = load_config()
@@ -1321,7 +1331,7 @@ def api_cancel_plan_run(run_id: str) -> dict[str, Any]:
         raise _http_value_error(exc) from exc
 
 
-@api.post("/plan-runs/{run_id}/teardown")
+@api.post("/plan-runs/{run_id}/teardown", dependencies=[Depends(requires(CLEANUP_RUN))])
 def api_teardown_plan_run(run_id: str, body: PlanTeardownRequest | None = None) -> dict[str, Any]:
     """Destroy QEMU VMs created by a finished plan run."""
     cfg = load_config()
@@ -1363,7 +1373,7 @@ def _require_plan_run_cleanup_enabled(cfg: dict[str, Any]) -> None:
         )
 
 
-@api.post("/cleanup/preview")
+@api.post("/cleanup/preview", dependencies=[Depends(requires(VIEW))])
 def api_cleanup_preview(body: CleanupBatchRequest) -> dict[str, Any]:
     """Preview QEMU guests matching a batch tag (dual-tag gate)."""
     cfg = load_config()
@@ -1385,7 +1395,7 @@ def api_cleanup_preview(body: CleanupBatchRequest) -> dict[str, Any]:
         ) from exc
 
 
-@api.post("/cleanup/execute")
+@api.post("/cleanup/execute", dependencies=[Depends(requires(CLEANUP_RUN))])
 def api_cleanup_execute(body: CleanupBatchRequest) -> dict[str, Any]:
     """Start async batch cleanup; poll GET /api/cleanup/{batch_id} for progress."""
     cfg = load_config()
@@ -1439,7 +1449,7 @@ def api_cleanup_execute(body: CleanupBatchRequest) -> dict[str, Any]:
     return plans_module.get_cleanup_progress(r, cfg, want) or seed
 
 
-@api.get("/cleanup/{batch_id}")
+@api.get("/cleanup/{batch_id}", dependencies=[Depends(requires(VIEW))])
 def api_cleanup_progress(batch_id: str) -> dict[str, Any]:
     """Return progress for an in-flight or finished batch cleanup."""
     cfg = load_config()
@@ -1457,7 +1467,7 @@ def api_cleanup_progress(batch_id: str) -> dict[str, Any]:
     return progress
 
 
-@api.get("/reports")
+@api.get("/reports", dependencies=[Depends(requires(VIEW))])
 def api_list_reports(
     plan_id: str | None = None,
     kind: str | None = None,
@@ -1469,7 +1479,7 @@ def api_list_reports(
     return reports_module.list_reports(cfg, plan_id=plan_id, kind=kind, limit=limit)
 
 
-@api.get("/reports/{report_id}")
+@api.get("/reports/{report_id}", dependencies=[Depends(requires(VIEW))])
 def api_get_report(report_id: str) -> dict[str, Any]:
     from app import reports as reports_module
 
@@ -1480,7 +1490,7 @@ def api_get_report(report_id: str) -> dict[str, Any]:
     return data
 
 
-@api.get("/reports/{report_id}/download")
+@api.get("/reports/{report_id}/download", dependencies=[Depends(requires(VIEW))])
 def api_download_report(report_id: str, format: str = "md") -> Response:
     from app import reports as reports_module
 
@@ -1514,7 +1524,7 @@ class PlanAssureRequest(BaseModel):
     confirm_overwrite: bool = False
 
 
-@api.post("/plans/{plan_id}/assure")
+@api.post("/plans/{plan_id}/assure", dependencies=[Depends(requires(PLANS_RUN))])
 def api_assure_plan(plan_id: str, request: Request, body: PlanAssureRequest | None = None) -> dict[str, Any]:
     """Start an assurance drill (powered-off by default; QGA/HTTP when policy requires)."""
     body = body or PlanAssureRequest()
@@ -1617,13 +1627,13 @@ def api_assure_plan(plan_id: str, request: Request, body: PlanAssureRequest | No
     return plans_module.aggregate_plan_run(r, cfg, run)
 
 
-@api.get("/assurance/dashboard")
+@api.get("/assurance/dashboard", dependencies=[Depends(requires(VIEW))])
 def api_assurance_dashboard() -> dict[str, Any]:
     cfg = load_config()
     return plans_module.assurance_dashboard(redis_client(), cfg)
 
 
-@api.get("/compliance/dashboard")
+@api.get("/compliance/dashboard", dependencies=[Depends(requires(VIEW))])
 def api_compliance_dashboard() -> dict[str, Any]:
     from app import reports as reports_module
 
@@ -1703,14 +1713,14 @@ def _max_concurrent_from_cfg(cfg: dict[str, Any]) -> int:
     return max(1, int((cfg.get("worker") or {}).get("max_concurrent_restores", 2) or 2))
 
 
-@api.get("/jobs/stats")
+@api.get("/jobs/stats", dependencies=[Depends(requires(VIEW))])
 def jobs_stats() -> dict[str, Any]:
     cfg = load_config()
     r = redis_client()
     return collect_job_stats(r, cfg, max_concurrent=_max_concurrent_from_cfg(cfg))
 
 
-@api.post("/jobs/queue/pause")
+@api.post("/jobs/queue/pause", dependencies=[Depends(requires(RESTORE_RUN))])
 def queue_pause() -> dict[str, Any]:
     cfg = load_config()
     r = redis_client()
@@ -1718,7 +1728,7 @@ def queue_pause() -> dict[str, Any]:
     return collect_job_stats(r, cfg, max_concurrent=_max_concurrent_from_cfg(cfg))
 
 
-@api.post("/jobs/queue/resume")
+@api.post("/jobs/queue/resume", dependencies=[Depends(requires(RESTORE_RUN))])
 def queue_resume() -> dict[str, Any]:
     cfg = load_config()
     r = redis_client()
@@ -1726,7 +1736,7 @@ def queue_resume() -> dict[str, Any]:
     return collect_job_stats(r, cfg, max_concurrent=_max_concurrent_from_cfg(cfg))
 
 
-@api.post("/jobs/queue/stop")
+@api.post("/jobs/queue/stop", dependencies=[Depends(requires(JOBS_MANAGE))])
 def queue_stop() -> dict[str, Any]:
     """Pause and cancel all PENDING jobs; in-flight restores continue."""
     cfg = load_config()
@@ -1737,7 +1747,7 @@ def queue_stop() -> dict[str, Any]:
     return stats
 
 
-@api.get("/jobs")
+@api.get("/jobs", dependencies=[Depends(requires(VIEW))])
 def list_jobs(
     state: str | None = None,
     offset: int = 0,
@@ -1766,7 +1776,7 @@ class JobsPurgeRequest(BaseModel):
     max_delete: int = Field(default=5000, ge=1, le=20000)
 
 
-@api.post("/jobs/purge")
+@api.post("/jobs/purge", dependencies=[Depends(requires(JOBS_MANAGE))])
 def purge_jobs(request: Request, body: JobsPurgeRequest | None = None) -> dict[str, Any]:
     """Clear finished job records and logs from Redis (COMPLETED/FAILED/CANCELLED)."""
     from app.job_hygiene import purge_terminal_jobs
@@ -1791,7 +1801,7 @@ def purge_jobs(request: Request, body: JobsPurgeRequest | None = None) -> dict[s
     return result
 
 
-@api.get("/audit")
+@api.get("/audit", dependencies=[Depends(requires(AUDIT_VIEW))])
 def list_audit_log(offset: int = 0, limit: int = 100) -> dict[str, Any]:
     from app import audit as audit_module
 
@@ -1800,7 +1810,7 @@ def list_audit_log(offset: int = 0, limit: int = 100) -> dict[str, Any]:
     return {"items": items, "offset": offset, "limit": limit}
 
 
-@api.get("/jobs/{job_id}", response_model=JobRecord)
+@api.get("/jobs/{job_id}", dependencies=[Depends(requires(VIEW))], response_model=JobRecord)
 def get_job(job_id: str) -> JobRecord:
     cfg = load_config()
     data = jobstore.get(cfg, job_id)
@@ -1809,7 +1819,7 @@ def get_job(job_id: str) -> JobRecord:
     return _hash_to_record(data)
 
 
-@api.post("/jobs/{job_id}/stop", response_model=JobRecord)
+@api.post("/jobs/{job_id}/stop", dependencies=[Depends(requires(RESTORE_RUN))], response_model=JobRecord)
 def stop_job(job_id: str) -> JobRecord:
     cfg = load_config()
     r = redis_client()
@@ -1832,7 +1842,7 @@ def stop_job(job_id: str) -> JobRecord:
     return _hash_to_record(jobstore.get(cfg, job_id))
 
 
-@api.get("/jobs/{job_id}/log")
+@api.get("/jobs/{job_id}/log", dependencies=[Depends(requires(VIEW))])
 def get_job_log(job_id: str, limit: int = 200) -> list[dict[str, Any]]:
     cfg = load_config()
     lines = jobstore.read_log(cfg, job_id, limit=limit)
@@ -1927,12 +1937,12 @@ def health(request: Request) -> JSONResponse:
     return JSONResponse(status_code=200 if body["ok"] else 503, content=body)
 
 
-@app.get("/openapi.json", include_in_schema=False, dependencies=[Depends(ui_module.require_ui_session)])
+@app.get("/openapi.json", include_in_schema=False, dependencies=[Depends(requires(VIEW))])
 def openapi_schema() -> JSONResponse:
     return JSONResponse(app.openapi())
 
 
-@app.get("/docs", include_in_schema=False, dependencies=[Depends(ui_module.require_ui_session)])
+@app.get("/docs", include_in_schema=False, dependencies=[Depends(requires(VIEW))])
 def api_docs() -> Response:
     from fastapi.openapi.docs import get_swagger_ui_html
 

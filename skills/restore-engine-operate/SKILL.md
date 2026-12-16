@@ -17,7 +17,7 @@ metadata:
       - name: RESTORE_ENGINE_URL
         description: Base URL of restore-engine (e.g. http://127.0.0.1:8000 host-network, or http://localhost:8001 bridge)
       - name: RESTORE_ENGINE_TOKEN
-        description: ui.api_tokens entry with role operator (or viewer for read-only)
+        description: ui.api_tokens entry with role operator (or viewer for read-only; admin only to change Settings)
 ---
 
 # Operate restore-engine (API client)
@@ -33,7 +33,7 @@ ui:
   api_tokens:
     - name: openclaw
       token: "long-random-secret"
-      role: operator   # viewer = GET only
+      role: operator   # viewer = read-only; admin = also Settings
   # Opt-in Cleanup tab + /api/cleanup/*
   plan_run_cleanup_enabled: false
 ```
@@ -70,7 +70,7 @@ curl -sS -H "Authorization: Bearer $RESTORE_ENGINE_TOKEN" \
   "$RESTORE_ENGINE_URL/api/backups"
 ```
 
-Auth: session cookie **or** `Authorization: Bearer <token>`. Viewer tokens cannot POST/PUT/DELETE (403).
+Auth: session cookie **or** `Authorization: Bearer <token>`. Each route needs a permission: viewer tokens read (and preview); operator tokens do everything except change Settings (`PUT /api/ui/credentials`, `/api/ui/test/*` need role admin). A missing permission is 403 `Forbidden: needs permission <name>`.
 
 ## Safety defaults (match cautious GUI use)
 

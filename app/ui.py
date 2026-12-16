@@ -13,6 +13,14 @@ import yaml
 from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, Field
 
+from app.auth import (
+    JOBS_MANAGE,
+    SETTINGS_EDIT,
+    SETTINGS_VIEW,
+    TOKEN_ROLES,
+    VIEW,
+    requires,
+)
 from app.client_errors import public_error_message
 from app.login_security import LoginThrottle, check_dashboard_password
 from app.pbs_client import list_vm_backups, probe_pbs_connection as test_pbs_connection
@@ -57,10 +65,10 @@ def _match_api_token(cfg: dict[str, Any], raw_token: str) -> dict[str, str] | No
         if not secrets.compare_digest(token.encode("utf-8"), expected.encode("utf-8")):
             continue
         role = str(entry.get("role") or "operator").strip().lower()
-        if role not in {"operator", "viewer"}:
+        if role not in TOKEN_ROLES:
             # A typo such as "veiwer" must not grant full operator access.
             logger.warning(
-                "api token %r has unknown role %r; token refused (use operator or viewer)",
+                "api token %r has unknown role %r; token refused (use admin, operator or viewer)",
                 str(entry.get("name") or "api"),
                 role,
             )
@@ -73,11 +81,13 @@ def _match_api_token(cfg: dict[str, Any], raw_token: str) -> dict[str, str] | No
 def require_ui_session(request: Request) -> None:
     """Accept a UI session cookie or ``Authorization: Bearer <api-token>``.
 
-    Viewer tokens may only use safe HTTP methods (GET/HEAD/OPTIONS).
+    This only signs the caller in; ``app.auth.requires`` on each route decides
+    what the caller's role may do. The UI session is the single operator
+    account and has every permission (role ``admin``).
     """
     if request.session.get("ui_authenticated"):
         request.state.auth_actor = "ui-session"
-        request.state.auth_role = "operator"
+        request.state.auth_role = "admin"
         return
 
     auth = (request.headers.get("authorization") or "").strip()
@@ -87,8 +97,6 @@ def require_ui_session(request: Request) -> None:
         if matched:
             request.state.auth_actor = f"token:{matched['name']}"
             request.state.auth_role = matched["role"]
-            if matched["role"] == "viewer" and request.method.upper() not in {"GET", "HEAD", "OPTIONS"}:
-                raise HTTPException(status_code=403, detail="Viewer API token is read-only")
             return
 
     raise HTTPException(status_code=401, detail="Not authenticated")
@@ -537,7 +545,7 @@ def view_notifications(n: dict[str, Any]) -> dict[str, Any]:
     }
 
 
-@router.get("/api/ui/credentials", dependencies=[Depends(require_ui_session)])
+@router.get("/api/ui/credentials", dependencies=[Depends(requires(SETTINGS_VIEW))])
 def get_credentials() -> dict[str, Any]:
     from app.clusters import default_pve_cluster_id, get_pve_cluster
 
@@ -713,7 +721,7 @@ def _apply_legacy_proxmox_partial(cfg: dict[str, Any], partial: ProxmoxPartial) 
     mirror_proxmox_from_clusters(cfg)
 
 
-@router.put("/api/ui/credentials", dependencies=[Depends(require_ui_session)])
+@router.put("/api/ui/credentials", dependencies=[Depends(requires(SETTINGS_EDIT))])
 def put_credentials(body: CredentialsPut) -> dict[str, str]:
     from app.clusters import load_pve_clusters, mirror_proxmox_from_clusters
 
@@ -808,7 +816,7 @@ def put_credentials(body: CredentialsPut) -> dict[str, str]:
     return {"ok": "true"}
 
 
-@router.patch("/api/ui/worker", dependencies=[Depends(require_ui_session)])
+@router.patch("/api/ui/worker", dependencies=[Depends(requires(JOBS_MANAGE))])
 def patch_worker(body: WorkerPartial) -> dict[str, Any]:
     """Update worker concurrency (and optional poll interval) without full credentials form."""
     cfg = load_yaml()
@@ -831,7 +839,7 @@ class TestEmailBody(BaseModel):
     to: str | None = None
 
 
-@router.post("/api/ui/test/email", dependencies=[Depends(require_ui_session)])
+@router.post("/api/ui/test/email", dependencies=[Depends(requires(SETTINGS_EDIT))])
 def test_email(body: TestEmailBody | None = None) -> dict[str, Any]:
     """Send a test email using saved (or form-overridden) SMTP settings."""
     from app import notifications as notifications_module
@@ -855,7 +863,7 @@ def test_email(body: TestEmailBody | None = None) -> dict[str, Any]:
     return {"ok": True, "detail": detail}
 
 
-@router.post("/api/ui/test/pbs", dependencies=[Depends(require_ui_session)])
+@router.post("/api/ui/test/pbs", dependencies=[Depends(requires(SETTINGS_EDIT))])
 def test_pbs(body: PBSServerModel) -> dict[str, Any]:
     """Test a single PBS server.
 
@@ -909,7 +917,7 @@ def test_pbs(body: PBSServerModel) -> dict[str, Any]:
     return {"ok": ok, "message": message}
 
 
-@router.post("/api/ui/test/proxmox", dependencies=[Depends(require_ui_session)])
+@router.post("/api/ui/test/proxmox", dependencies=[Depends(requires(SETTINGS_EDIT))])
 def test_proxmox(body: ProxmoxTestOverrides | None = None) -> dict[str, Any]:
     from app.clusters import DEFAULT_CLUSTER_ID, load_pve_clusters, mirror_proxmox_from_clusters
 
@@ -962,7 +970,7 @@ def _verify_saved(cfg: dict[str, Any]) -> tuple[bool, bool, bool, str, str]:
     return (pbs_ok and pve_ok), pbs_ok, pve_ok, pbs_msg, pve_msg
 
 
-@router.post("/api/auth/complete-credentials-check", dependencies=[Depends(require_ui_session)])
+@router.post("/api/auth/complete-credentials-check", dependencies=[Depends(requires(SETTINGS_VIEW))])
 def complete_credentials_check(request: Request) -> dict[str, Any]:
     cfg = load_yaml()
     ok, pbs_ok, pve_ok, pbs_msg, pve_msg = _verify_saved(cfg)
@@ -982,13 +990,13 @@ def complete_credentials_check(request: Request) -> dict[str, Any]:
     return payload
 
 
-@router.post("/api/auth/reopen-credentials", dependencies=[Depends(require_ui_session)])
+@router.post("/api/auth/reopen-credentials", dependencies=[Depends(requires(SETTINGS_VIEW))])
 def reopen_credentials(request: Request) -> dict[str, str]:
     request.session[SESSION_CREDENTIALS_VERIFIED] = False
     return {"ok": "true"}
 
 
-@router.get("/api/ui/proxmox-storages", dependencies=[Depends(require_ui_session)])
+@router.get("/api/ui/proxmox-storages", dependencies=[Depends(requires(VIEW))])
 def proxmox_storages(node: str, cluster_id: str | None = None) -> dict[str, Any]:
     cfg = load_yaml()
     try:
@@ -1005,7 +1013,7 @@ def proxmox_storages(node: str, cluster_id: str | None = None) -> dict[str, Any]
         ) from exc
 
 
-@router.get("/api/ui/proxmox-storages-multi", dependencies=[Depends(require_ui_session)])
+@router.get("/api/ui/proxmox-storages-multi", dependencies=[Depends(requires(VIEW))])
 def proxmox_storages_multi(nodes: str, cluster_id: str | None = None) -> dict[str, Any]:
     """Return VM-capable storages for each comma-separated node name."""
     cfg = load_yaml()
@@ -1033,7 +1041,7 @@ def proxmox_storages_multi(nodes: str, cluster_id: str | None = None) -> dict[st
     }
 
 
-@router.get("/api/ui/proxmox-nodes", dependencies=[Depends(require_ui_session)])
+@router.get("/api/ui/proxmox-nodes", dependencies=[Depends(requires(VIEW))])
 def proxmox_nodes(cluster_id: str | None = None) -> dict[str, Any]:
     cfg = load_yaml()
     proxmox = connect_proxmox(cfg, cluster_id=cluster_id)

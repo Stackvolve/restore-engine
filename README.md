@@ -51,7 +51,7 @@ Lab screenshots with private fields blurred (names, IDs, form values). More in [
 - **Network isolation**: unlink NICs or remap to a lab bridge before power-on (gated unless location is isolated)
 - **DR overwrite**: destroy existing VMID then restore (explicit confirm; owned guests only)
 - **Email / webhook notifications** on readiness fail, plan-run terminal, optional ad-hoc job fail
-- Jobs, plans, **audit log** and reports in SQLite or Postgres ([DOCKER.md](DOCKER.md#record-store-sqlite-or-postgres)); shared **concurrency slots**, job retention, and **restart recovery** (`worker.on_restart`); optional **API tokens** (operator/viewer)
+- Jobs, plans, **audit log** and reports in SQLite or Postgres ([DOCKER.md](DOCKER.md#record-store-sqlite-or-postgres)); shared **concurrency slots**, job retention, and **restart recovery** (`worker.on_restart`); optional **API tokens** with per-route permissions (admin/operator/viewer)
 - **Agent skills** for Cursor and [OpenClaw](https://docs.openclaw.ai/skills/) — operate the same HTTP API as the UI (`skills/restore-engine-operate`), plus domain rules and offline-bundle helpers
 - **Largest-first enqueue** within each batch (ad-hoc or one plan group) so big VMs claim slots first; plan groups stay sequential
 - **One plan run at a time** — starting Run / Drill / Assure while another plan is RUNNING returns HTTP 409
@@ -258,8 +258,16 @@ ui:
   api_tokens:
     - name: automation
       token: "long-random-secret"
-      role: operator   # or viewer (GET only)
+      role: operator   # admin, operator or viewer
 ```
+
+| Role | Can |
+| --- | --- |
+| `admin` | everything, including Settings: PBS/Proxmox credentials, API tokens, connection tests |
+| `operator` (default) | everything except changing Settings: restores, queue, plans, plan runs, cleanup, worker tuning |
+| `viewer` | read: backups, jobs and logs, plans, runs, reports, dashboards, audit log, masked Settings; read-only previews |
+
+The signed-in UI user has the `admin` role. Each API route requires one permission (`view`, `audit.view`, `restore.run`, `jobs.manage`, `plans.edit`, `plans.run`, `cleanup.run`, `settings.view`, `settings.edit`); a token without it gets **403** with the permission named. The mapping is in [`app/auth.py`](app/auth.py).
 
 Send `Authorization: Bearer <token>` instead of a session cookie. Operator actions are recorded in the audit log (`GET /api/audit` and the **Audit** tab).
 

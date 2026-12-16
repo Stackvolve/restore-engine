@@ -776,6 +776,10 @@ def worker_loop() -> None:
     from app import db
 
     db.prepare(boot_cfg, r)
+    from app import extensions
+
+    # Add-ons may add audit sinks or other hooks the worker uses.
+    extensions.load_extensions(None)
 
     from app import concurrency as concurrency_module
     from app.pbs_client import list_vm_backups

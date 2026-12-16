@@ -4,25 +4,28 @@ from __future__ import annotations
 
 import copy
 import logging
-import secrets
 from pathlib import Path
 from typing import Any
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 import yaml
 from fastapi import APIRouter, Depends, HTTPException, Request
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 
 from app.auth import (
     JOBS_MANAGE,
     SETTINGS_EDIT,
     SETTINGS_VIEW,
-    TOKEN_ROLES,
     VIEW,
+    SignInUnavailable,
+    authenticate_request,
+    granted,
     requires,
+    session_principal,
+    sign_in,
 )
 from app.client_errors import public_error_message
-from app.login_security import LoginThrottle, check_dashboard_password
+from app.login_security import LoginThrottle
 from app.pbs_client import list_vm_backups, probe_pbs_connection as test_pbs_connection
 from app.pve_client import connect_proxmox, list_cluster_nodes, list_node_storages, test_proxmox_connection
 
@@ -49,57 +52,14 @@ def save_yaml(cfg: dict[str, Any]) -> None:
         yaml.safe_dump(cfg, f, default_flow_style=False, allow_unicode=True, sort_keys=False, width=120)
 
 
-def _match_api_token(cfg: dict[str, Any], raw_token: str) -> dict[str, str] | None:
-    token = (raw_token or "").strip()
-    if not token:
-        return None
-    entries = (cfg.get("ui") or {}).get("api_tokens") or []
-    if not isinstance(entries, list):
-        return None
-    for entry in entries:
-        if not isinstance(entry, dict):
-            continue
-        expected = str(entry.get("token") or "").strip()
-        if not expected:
-            continue
-        if not secrets.compare_digest(token.encode("utf-8"), expected.encode("utf-8")):
-            continue
-        role = str(entry.get("role") or "operator").strip().lower()
-        if role not in TOKEN_ROLES:
-            # A typo such as "veiwer" must not grant full operator access.
-            logger.warning(
-                "api token %r has unknown role %r; token refused (use admin, operator or viewer)",
-                str(entry.get("name") or "api"),
-                role,
-            )
-            return None
-        name = str(entry.get("name") or "api").strip() or "api"
-        return {"name": name, "role": role}
-    return None
-
-
 def require_ui_session(request: Request) -> None:
-    """Accept a UI session cookie or ``Authorization: Bearer <api-token>``.
+    """Sign the caller in: UI session cookie or ``Authorization: Bearer <api-token>``.
 
-    This only signs the caller in; ``app.auth.requires`` on each route decides
-    what the caller's role may do. The UI session is the single operator
-    account and has every permission (role ``admin``).
+    Only for routes that need a signed-in caller and no permission (sign-out).
+    Other routes use ``app.auth.requires``, which does this and then checks
+    the permission. Sign-in comes from the auth backend (``app.extensions``).
     """
-    if request.session.get("ui_authenticated"):
-        request.state.auth_actor = "ui-session"
-        request.state.auth_role = "admin"
-        return
-
-    auth = (request.headers.get("authorization") or "").strip()
-    if auth.lower().startswith("bearer "):
-        cfg = load_yaml()
-        matched = _match_api_token(cfg, auth[7:].strip())
-        if matched:
-            request.state.auth_actor = f"token:{matched['name']}"
-            request.state.auth_role = matched["role"]
-            return
-
-    raise HTTPException(status_code=401, detail="Not authenticated")
+    authenticate_request(request, load_yaml)
 
 
 def _mount_view(m: dict[str, Any]) -> dict[str, Any]:
@@ -207,7 +167,13 @@ def view_worker(w: dict[str, Any]) -> dict[str, Any]:
 
 
 class LoginBody(BaseModel):
+    """The sign-in form. Community uses ``password``; an auth backend may ask for
+    ``username`` too (``login_form.fields``)."""
+
+    model_config = ConfigDict(extra="allow")
+
     password: str = Field(..., min_length=1)
+    username: str | None = None
 
 
 class PBSMountModel(BaseModel):
@@ -466,12 +432,29 @@ def _merge_partial(target: dict[str, Any], partial: BaseModel | None, secret_fie
 
 
 @router.get("/api/auth/status")
-def auth_status(request: Request) -> dict[str, bool]:
-    authed = bool(request.session.get("ui_authenticated"))
-    return {
+def auth_status(request: Request) -> dict[str, Any]:
+    """Sign-in state for the UI: who is signed in, what they may do, the sign-in form."""
+    from app.extensions import registry
+
+    principal = session_principal(request)
+    authed = principal is not None
+    backend = registry.auth_backend
+    form = dict(getattr(backend, "login_form", None) or {})
+    out: dict[str, Any] = {
         "authenticated": authed,
         "credentials_verified": bool(request.session.get(SESSION_CREDENTIALS_VERIFIED)) if authed else False,
+        "edition": registry.edition,
+        "login": {
+            "fields": list(form.get("fields") or ["password"]),
+            "hint": str(form.get("hint") or ""),
+            "sso_url": form.get("sso_url") or None,
+        },
     }
+    if principal is not None:
+        out["actor"] = principal.actor
+        out["permissions"] = granted(principal)
+        out["nav"] = registry.nav_for(principal)
+    return out
 
 
 LOGIN_THROTTLE = LoginThrottle(max_failures=10, window_sec=300.0)
@@ -492,16 +475,22 @@ def auth_login(request: Request, body: LoginBody) -> dict[str, str]:
             detail="Too many failed sign-in attempts; try again later",
             headers={"Retry-After": str(wait)},
         )
+    from app.extensions import registry
+
     cfg = load_yaml()
-    ok = check_dashboard_password(body.password, cfg.get("ui") or {})
-    if ok is None:
-        raise HTTPException(status_code=503, detail="ui.password_hash (or ui.password) is not set in config.yaml")
-    if not ok:
+    try:
+        principal = registry.auth_backend.authenticate(cfg, body.model_dump())
+    except SignInUnavailable as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+    except Exception:
+        logger.exception("auth backend failed during sign-in")
+        principal = None
+    if principal is None:
         LOGIN_THROTTLE.record_failure(key)
         logger.warning("dashboard login failed from %s", key)
-        raise HTTPException(status_code=401, detail="Invalid password")
+        raise HTTPException(status_code=401, detail="Invalid sign-in")
     LOGIN_THROTTLE.reset(key)
-    request.session["ui_authenticated"] = True
+    sign_in(request, principal)
     return {"ok": "true"}
 
 

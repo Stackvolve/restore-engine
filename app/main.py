@@ -36,6 +36,7 @@ from app.auth import (
 )
 from app.client_errors import public_error_message
 from app.login_security import is_password_hash
+from app import extensions as extensions_module
 from app import jobstore
 from app.jobs import enqueue_restores
 from app.pbs_client import list_vm_backups
@@ -1884,6 +1885,8 @@ app.add_middleware(
 )
 app.include_router(ui_router)
 app.include_router(api)
+# Add-ons (app/extensions.py): after the core routes, so theirs come last.
+extensions_module.load_extensions(app)
 
 
 _HEALTH_CACHE_TTL_SEC = 15.0
@@ -2010,6 +2013,7 @@ def version() -> dict[str, str]:
     out = {
         "name": "restore-engine",
         "version": app_version(),
+        "edition": extensions_module.registry.edition,
     }
     rev = (os.environ.get("RESTORE_ENGINE_GIT_REVISION") or "").strip()
     if rev:

@@ -222,6 +222,8 @@ DR workflow and safety defaults: **[docs/dr-overview.md](docs/dr-overview.md)** 
 
 Infrastructure metrics (Grafana, Netdata, PVE/PBS OpenTelemetry): **[docs/infra-metrics.md](docs/infra-metrics.md)**.
 
+Upgrading from 0.4.x (records move from Redis to SQLite or Postgres): **[docs/UPGRADING.md](docs/UPGRADING.md)**.
+
 ## Production checklist
 
 Lab defaults favor convenience. For anything beyond a closed lab:

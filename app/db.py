@@ -220,6 +220,30 @@ def current_revision(cfg: dict[str, Any] | None) -> str | None:
         return MigrationContext.configure(conn).get_current_revision()
 
 
+def sqlite_on_container_layer(url: str, *, in_container: bool | None = None) -> bool:
+    """True when a SQLite file would live in the container's own filesystem.
+
+    That file is lost when the container is recreated, which happens when a
+    0.4.x Compose file (without the restore-data volume) runs a 0.5 image.
+    """
+    if not is_sqlite(url):
+        return False
+    if in_container is None:
+        in_container = os.path.exists("/.dockerenv")
+    if not in_container:
+        return False
+    database = make_url(url).database or ""
+    if not database or database == ":memory:":
+        return False
+    folder = Path(database).resolve().parent
+    for path in (folder, *folder.parents):
+        if path == Path("/"):
+            break
+        if os.path.ismount(path):
+            return False
+    return True
+
+
 def prepare(cfg: dict[str, Any], redis_client: Any | None) -> None:
     """Startup for the API and the worker: migrate, then import from Redis.
 
@@ -229,6 +253,14 @@ def prepare(cfg: dict[str, Any], redis_client: Any | None) -> None:
     url = database_url(cfg)
     # Same style as the app's other startup notices: visible under uvicorn.
     print(f"restore-engine: database {safe_url(url)}", file=sys.stderr, flush=True)
+    if sqlite_on_container_layer(url):
+        print(
+            "restore-engine: warning: the SQLite database is not on a volume and will be lost "
+            "when this container is recreated; mount a volume at its folder "
+            "(the 0.5 Compose file mounts restore-data at /app/data)",
+            file=sys.stderr,
+            flush=True,
+        )
     upgrade(cfg)
     if redis_client is None:
         return

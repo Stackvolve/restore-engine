@@ -1,0 +1,103 @@
+# Upgrading restore-engine
+
+## 0.4.x to 0.5.0
+
+0.5.0 moves records out of Redis into a SQL database: restore jobs and their logs, the audit log, reports, plans, groups, locations, plan runs and cleanup progress. SQLite is the default and needs no setup. Postgres is optional. Redis now holds only the job queue and coordination: the pause flag, the worker heartbeat, short-lived locks and the tag cache.
+
+What else changes:
+
+- **Restart recovery.** In 0.4.x, restarting the worker left running jobs stuck in RESTORING and holding a restore slot. Now a worker picks those jobs up again, as set by `worker.on_restart`. See [Worker restarts](../DOCKER.md#redis-durability-and-workers).
+- **Shared slots.** A restore slot is now a claim on a job in the database, shared by every worker. Nothing to reconcile.
+- **Retention.** A finished job is kept for `worker.job_ttl_sec` from the time it finished (default 14 days).
+
+The upgrade is one-way in practice: see [Going back to 0.4.x](#going-back-to-04x).
+
+### Before you start
+
+1. **Back up Redis and your config.** Until 0.5.0 has run once, Redis is the only copy of your records.
+
+   ```bash
+   docker compose exec redis redis-cli SAVE
+   docker run --rm -v "$(basename "$PWD")_redis-data:/data" -v "$PWD:/backup" alpine \
+     tar czf /backup/redis-data-before-0.5.tgz -C /data .
+   cp config.docker.yaml config.docker.yaml.before-0.5
+   ```
+
+   The volume name is `<project>_redis-data`; `docker volume ls` shows it if you use a different project name.
+
+2. **Choose the database.**
+   - **SQLite (default).** Nothing to set. The api and worker share `/app/data/restore-engine.db` in the new **`restore-data`** volume. Both must run on the same host.
+   - **Postgres.** Bundled (Compose profile `postgres`) or one you already run. See [Record store](../DOCKER.md#record-store-sqlite-or-postgres) for the `.env` variables.
+
+3. **Use the 0.5.0 Compose file, not only the 0.5.0 image.** The new `docker-compose.yml` adds the `restore-data` volume. If you run the 0.5.0 image with a 0.4.x Compose file, the SQLite database sits inside the container and is lost when the container is recreated. 0.5.0 warns about this at start: `the SQLite database is not on a volume`.
+
+4. **Optional: let running restores finish.** On the **Restores** page, click **Pause** and wait until no job is RESTORING. You don't have to: jobs still running when 0.4.x stops are handled at the first start of 0.5.0 (see [Jobs running during the upgrade](#jobs-running-during-the-upgrade)).
+
+### Upgrade
+
+1. Get the 0.5.0 files: `git fetch --tags && git checkout v0.5.0` in your checkout, or unpack the 0.5.0 release archive or offline bundle. Keep your `config.docker.yaml` and `.env`.
+2. If you use Postgres, set its variables in `.env` now.
+3. Pull the image and start:
+
+   ```bash
+   docker compose pull
+   docker compose up -d                       # SQLite
+   docker compose --profile postgres up -d    # bundled Postgres
+   ```
+
+   If you pinned `RESTORE_ENGINE_IMAGE_TAG` in `.env`, change it to `0.5.0` or remove it.
+
+4. Check the startup lines:
+
+   ```bash
+   docker compose logs api worker | grep "restore-engine:"
+   ```
+
+   Expect `restore-engine: database …`, the schema migrations, and one `imported N <kind> record(s) from Redis` line per kind. The api or the worker imports, whichever starts first; the other finds nothing left to do. No `warning:` line should appear.
+
+5. Confirm:
+
+   ```bash
+   docker compose exec api python -m app.db status
+   ```
+
+   This shows the database (password hidden), schema revision `0003`, and each kind imported with its count and time.
+
+6. Open the UI and check that your plans, plan runs, jobs and audit log are there. If you paused the queue, click **Resume**.
+
+### Jobs running during the upgrade
+
+Unfinished jobs are imported with a claim that has already lapsed. Within about 30 seconds of the worker starting, restart recovery handles them as set by `worker.on_restart`:
+
+| Job when 0.4.x stopped | `resume` (default) | `fail` |
+| --- | --- | --- |
+| PENDING (not started) | back on the queue (never queued twice) | marked FAILED |
+| RESTORING, Proxmox restore task running | followed to the end, then post-restore steps run | marked FAILED |
+| RESTORING, before the task was submitted, or during power-on, guest agent, HTTP check or HA steps | marked FAILED | marked FAILED |
+
+A failed job's error names the VMID and node to check in Proxmox before you run it again. The worker log shows a summary: `Restart recovery: N requeued, N resumed, N failed`.
+
+### New settings
+
+All optional; the defaults match 0.4.x behaviour where one existed.
+
+| Setting | Default | Meaning |
+| --- | --- | --- |
+| `RESTORE_ENGINE_DATABASE_URL` (env) or `database.url` | empty: SQLite | `postgresql://user:password@host:port/db`. The environment wins over the config file. |
+| `RESTORE_ENGINE_DATA_DIR` (env) or `database.data_dir` | `/app/data` in the image | Folder of the SQLite file. |
+| `worker.on_restart` | `resume` | `resume` or `fail`, for jobs interrupted by a worker restart. |
+| `worker.claim_lease_sec` | `90` | Seconds after a worker stops before its jobs count as interrupted. |
+
+`redis.concurrency_slots_key` is no longer used.
+
+### Troubleshooting
+
+- **The api or worker keeps restarting and logs a database error.** It could not reach or migrate the database. Check `RESTORE_ENGINE_DATABASE_URL`, and for bundled Postgres that you started with `--profile postgres`.
+- **`warning: import from Redis failed`.** Redis was unreachable at that start. Startup goes on; the import is retried at the next start, or run it now: `docker compose exec api python -m app.db import-redis`. Each kind is imported once, in one transaction, so a retry never duplicates records.
+- **The old Redis keys are still there.** That's expected: the import leaves them in place and 0.5.0 no longer reads them. Keep them, with your backup, until you're sure you won't go back to 0.4.x.
+
+### Going back to 0.4.x
+
+0.4.x reads only Redis. Its records there are as they were at the upgrade, so everything done in 0.5.0 (new jobs, plan runs, edits, audit entries) is missing in 0.4.x.
+
+To go back, stop the stack, restore your Redis backup and config, and start the 0.4.0 files and image (`RESTORE_ENGINE_IMAGE_TAG=0.4.0`). To upgrade again later, start from an empty database: each kind is imported only once, so records made in 0.4.x after going back would otherwise not be copied. With SQLite, remove the `restore-data` volume (after backing it up) before upgrading again.

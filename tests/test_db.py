@@ -359,3 +359,20 @@ def test_import_copies_jobs_and_logs() -> None:
     assert jobstore.get({}, "early")["phase"] == worker.PHASE_SUBMIT
 
     assert redis_import.import_all(snap, {}) == {}
+
+
+def test_sqlite_on_container_layer_warns_only_without_a_volume(monkeypatch: pytest.MonkeyPatch) -> None:
+    url = "sqlite:////app/data/restore-engine.db"
+    mounts: set[str] = set()
+    monkeypatch.setattr(db.os.path, "ismount", lambda p: str(p) in mounts)
+    # Outside a container there is nothing to warn about.
+    assert not db.sqlite_on_container_layer(url, in_container=False)
+    # In a container with no volume: the file is on the container layer.
+    assert db.sqlite_on_container_layer(url, in_container=True)
+    # A volume at /app/data (the 0.5 Compose file) or at /app keeps it.
+    mounts.add("/app/data")
+    assert not db.sqlite_on_container_layer(url, in_container=True)
+    mounts.clear()
+    mounts.add("/app")
+    assert not db.sqlite_on_container_layer(url, in_container=True)
+    assert not db.sqlite_on_container_layer("postgresql+psycopg://u@h/d", in_container=True)

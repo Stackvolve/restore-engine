@@ -222,7 +222,7 @@ DR workflow and safety defaults: **[docs/dr-overview.md](docs/dr-overview.md)** 
 
 Infrastructure metrics (Grafana, Netdata, PVE/PBS OpenTelemetry): **[docs/infra-metrics.md](docs/infra-metrics.md)**.
 
-Upgrading from 0.4.x (records move from Redis to SQLite or Postgres): **[docs/UPGRADING.md](docs/UPGRADING.md)**.
+Upgrading (0.4.x to 0.5.0 moves records from Redis to SQLite or Postgres; 0.5.x to 0.6.0 changes what operator and viewer tokens may do): **[docs/UPGRADING.md](docs/UPGRADING.md)**.
 
 Add-ons (sign-in backends, extra permissions, pages, audit forwarding): **[docs/EXTENSIONS.md](docs/EXTENSIONS.md)**.
 

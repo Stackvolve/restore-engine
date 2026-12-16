@@ -221,6 +221,84 @@ def _cleanups(r: Any, cfg: dict[str, Any], conn: Any) -> int:
     return len(rows)
 
 
+IMPORT_WORKER_ID = "redis-import"
+
+
+def _job_phase(raw: dict[str, str]) -> str:
+    """Where a 0.4 job stood, for restart recovery (0.4 did not record it)."""
+    if not (raw.get("pve_upid") or "").strip():
+        return "submit"
+    # 0.4 set managed_marked right after the Proxmox restore task finished.
+    return "post_restore" if raw.get("managed_marked") else "restore_task"
+
+
+def _jobs(r: Any, cfg: dict[str, Any], conn: Any) -> int:
+    """Job hashes and their logs.
+
+    Finished jobs keep the time they had left before expiring. Unfinished jobs
+    were interrupted by the upgrade: they get a claim that has already lapsed,
+    so the worker's restart recovery queues, resumes or fails them.
+    """
+    from datetime import timedelta
+
+    from app import jobstore
+    from app.tables import job_fields, job_logs, jobs
+
+    redis_cfg = cfg.get("redis") or {}
+    prefix = str(redis_cfg.get("job_key_prefix") or "restore:job:")
+    suffix = str(redis_cfg.get("job_log_suffix") or ":log")
+    have = _existing(conn, jobs)
+    now = datetime.now(timezone.utc)
+    ttl_default = jobstore.job_ttl_sec(cfg)
+    count = 0
+    for key in sorted(r.scan_iter(f"{prefix}*", count=200)):
+        key = str(key)
+        if key.endswith(suffix):
+            continue
+        try:
+            raw = {str(k): str(v) for k, v in (r.hgetall(key) or {}).items()}
+        except Exception:
+            continue  # not a job hash
+        job_id = (raw.get("job_id") or key[len(prefix):]).strip()
+        if not raw or not job_id or job_id in have:
+            continue
+        raw.setdefault("job_id", job_id)
+        state = raw.get("state") or "PENDING"
+        row: dict[str, Any] = {
+            "id": job_id,
+            "state": state,
+            "proxmox_node": raw.get("proxmox_node", ""),
+            "proxmox_vmid": raw.get("proxmox_vmid", ""),
+            "pve_cluster_id": raw.get("pve_cluster_id", ""),
+            "plan_run_id": raw.get("plan_run_id", ""),
+            "batch_id": raw.get("batch_id", ""),
+            "created_at": raw.get("created_at") or raw.get("updated_at") or _now(),
+            "updated_at": raw.get("updated_at") or raw.get("created_at") or _now(),
+            "expires_at": None,
+            "worker_id": None,
+            "lease_until": None,
+        }
+        if state in jobstore.TERMINAL_STATES:
+            ttl = r.ttl(key)
+            if ttl and int(ttl) > 0:
+                row["expires_at"] = (now + timedelta(seconds=int(ttl))).isoformat()
+            elif ttl_default > 0:
+                row["expires_at"] = (now + timedelta(seconds=ttl_default)).isoformat()
+        elif state in jobstore.ACTIVE_STATES:
+            row["worker_id"] = IMPORT_WORKER_ID
+            row["lease_until"] = now.isoformat()
+            if state == "RESTORING":
+                raw.setdefault("phase", _job_phase(raw))
+        conn.execute(insert(jobs).values(**row))
+        conn.execute(insert(job_fields), [{"job_id": job_id, "name": k, "value": v} for k, v in raw.items()])
+        entries = [str(e) for e in (r.lrange(f"{key}{suffix}", 0, -1) or [])]
+        if entries:
+            conn.execute(insert(job_logs), [{"job_id": job_id, "entry": e} for e in entries])
+        have.add(job_id)
+        count += 1
+    return count
+
+
 def _loads_list(raw: Any) -> list[Any]:
     try:
         data = json.loads(raw) if isinstance(raw, str) else raw
@@ -238,6 +316,7 @@ IMPORTERS: dict[str, Callable[[Any, dict[str, Any], Any], int]] = {
     "plans": _plan_documents("plans", plans),
     "plan_runs": _plan_runs,
     "cleanups": _cleanups,
+    "jobs": _jobs,
 }
 
 

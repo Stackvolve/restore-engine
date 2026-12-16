@@ -51,7 +51,7 @@ Lab screenshots with private fields blurred (names, IDs, form values). More in [
 - **Network isolation**: unlink NICs or remap to a lab bridge before power-on (gated unless location is isolated)
 - **DR overwrite**: destroy existing VMID then restore (explicit confirm; owned guests only)
 - **Email / webhook notifications** on readiness fail, plan-run terminal, optional ad-hoc job fail
-- Redis-backed **concurrency slots** and job **TTL**; **audit log** and reports in SQLite or Postgres ([DOCKER.md](DOCKER.md#record-store-sqlite-or-postgres)); optional **API tokens** (operator/viewer)
+- Jobs, plans, **audit log** and reports in SQLite or Postgres ([DOCKER.md](DOCKER.md#record-store-sqlite-or-postgres)); shared **concurrency slots**, job retention, and **restart recovery** (`worker.on_restart`); optional **API tokens** (operator/viewer)
 - **Agent skills** for Cursor and [OpenClaw](https://docs.openclaw.ai/skills/) — operate the same HTTP API as the UI (`skills/restore-engine-operate`), plus domain rules and offline-bundle helpers
 - **Largest-first enqueue** within each batch (ad-hoc or one plan group) so big VMs claim slots first; plan groups stay sequential
 - **One plan run at a time** — starting Run / Drill / Assure while another plan is RUNNING returns HTTP 409
@@ -231,7 +231,7 @@ Lab defaults favor convenience. For anything beyond a closed lab:
 3. **`worker.require_verified_to_run: true`** (or `plans.require_verified_to_run`) — block production Runs until readiness is VERIFIED (drills/Assure can still use `allow_unverified` where intended).
 4. **Secrets** — keep `config.docker.yaml` out of git; prefer API tokens over passwords; treat SMTP password and PBS/PVE tokens as sensitive.
 5. **Redis** — prefer localhost-only publish (`127.0.0.1:6380`) or internal Docker network; do not expose Redis on a shared LAN in production.
-6. **Single worker (or documented scale)** — concurrency slots are Redis-backed; still prefer one worker replica unless you understand shared-queue behavior (`DOCKER.md`).
+6. **Single worker (or documented scale)** — concurrency slots are shared claims in the database; still prefer one worker replica unless you understand shared-queue behavior (`DOCKER.md`).
 7. **Isolation** — power-on / QGA only with unlink/remap or an isolated location; avoid `allow_non_isolated` on shared L2. Keep **network checks from restore-engine** off unless RE truly reaches guest IPs.
 8. **Cleanup** — leave `plan_run_cleanup_enabled` false until operators need the Cleanup tab; destroy is permanent.
 9. **Notifications** — enable SMTP or webhook so failed readiness/drills are not UI-only.

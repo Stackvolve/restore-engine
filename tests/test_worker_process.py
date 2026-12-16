@@ -8,11 +8,11 @@ import pytest
 
 from app import worker
 from app.states import RestoreState
+from app import jobstore
 from tests.test_plans import CFG, FakeRedis
 
 
 def _seed_job(r: FakeRedis, job_id: str, **extra: str) -> None:
-    prefix = CFG["redis"]["job_key_prefix"]
     mapping = {
         "job_id": job_id,
         "state": RestoreState.PENDING.value,
@@ -33,7 +33,7 @@ def _seed_job(r: FakeRedis, job_id: str, **extra: str) -> None:
         "updated_at": "2026-08-01T00:00:00+00:00",
     }
     mapping.update(extra)
-    r.hset(f"{prefix}{job_id}", mapping=mapping)
+    jobstore.create(CFG, job_id, mapping)
 
 
 def _patch_happy_path(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
@@ -70,7 +70,7 @@ def test_process_job_happy_path_powered_off(monkeypatch: pytest.MonkeyPatch) -> 
 
     worker.process_job(r, CFG, job_id)
 
-    data = r.hgetall(f"{CFG['redis']['job_key_prefix']}{job_id}")
+    data = jobstore.get(CFG, job_id)
     assert data["state"] == RestoreState.COMPLETED.value
     assert data["progress"] == "100"
     assert data.get("pve_upid") == "UPID:pve:0001:restore"
@@ -89,7 +89,7 @@ def test_process_job_cancel_before_submit(monkeypatch: pytest.MonkeyPatch) -> No
 
     worker.process_job(r, CFG, job_id)
 
-    data = r.hgetall(f"{CFG['redis']['job_key_prefix']}{job_id}")
+    data = jobstore.get(CFG, job_id)
     assert data["state"] == RestoreState.CANCELLED.value
     assert calls["submit"] == 0
 
@@ -109,5 +109,154 @@ def test_process_job_submit_failure(monkeypatch: pytest.MonkeyPatch) -> None:
     with pytest.raises(RuntimeError, match="PVE refused restore"):
         worker.process_job(r, CFG, job_id)
 
-    data = r.hgetall(f"{CFG['redis']['job_key_prefix']}{job_id}")
+    data = jobstore.get(CFG, job_id)
     assert data["state"] == RestoreState.RESTORING.value
+
+
+def test_process_job_records_phase(monkeypatch: pytest.MonkeyPatch) -> None:
+    r = FakeRedis()
+    _seed_job(r, "job-phase")
+    seen: list[str] = []
+    calls = _patch_happy_path(monkeypatch)
+    monkeypatch.setattr(
+        worker, "wait_for_task", lambda *a, **k: seen.append(jobstore.get_field(CFG, "job-phase", "phase") or "")
+    )
+
+    worker.process_job(r, CFG, "job-phase")
+
+    # The restore task was recorded before the wait, and the wait's end after it.
+    assert seen == [worker.PHASE_RESTORE_TASK]
+    assert jobstore.get(CFG, "job-phase")["phase"] == worker.PHASE_POST_RESTORE
+    assert calls["submit"] == 1
+
+
+def test_process_job_resume_follows_the_recorded_task(monkeypatch: pytest.MonkeyPatch) -> None:
+    r = FakeRedis()
+    _seed_job(
+        r,
+        "job-resume",
+        state=RestoreState.RESTORING.value,
+        pve_upid="UPID:pve:0009:restore",
+        phase=worker.PHASE_RESTORE_TASK,
+    )
+    calls = _patch_happy_path(monkeypatch)
+    waited: list[str] = []
+    monkeypatch.setattr(worker, "wait_for_task", lambda _p, _n, upid, **k: waited.append(upid))
+
+    worker.process_job(r, CFG, "job-resume", resume=True)
+
+    assert calls["submit"] == 0
+    assert waited == ["UPID:pve:0009:restore"]
+    data = jobstore.get(CFG, "job-resume")
+    assert data["state"] == RestoreState.COMPLETED.value
+    assert data["pve_upid"] == "UPID:pve:0009:restore"
+
+
+def test_process_job_resume_refuses_without_a_task(monkeypatch: pytest.MonkeyPatch) -> None:
+    r = FakeRedis()
+    _seed_job(r, "job-early", state=RestoreState.RESTORING.value, phase=worker.PHASE_SUBMIT)
+    calls = _patch_happy_path(monkeypatch)
+
+    with pytest.raises(RuntimeError, match="check VMID 3500"):
+        worker.process_job(r, CFG, "job-early", resume=True)
+    assert calls["submit"] == 0
+
+
+# --- restart recovery ----------------------------------------------------------
+
+
+def _interrupted(r: FakeRedis, job_id: str, **extra: str) -> None:
+    """A job claimed by a worker that went away (its claim has lapsed)."""
+    _seed_job(r, job_id, **extra)
+    assert jobstore.claim(CFG, job_id, "gone-worker", lease_sec=-1) == "claimed"
+
+
+def _recover(r: FakeRedis, mode: str = "resume") -> tuple[dict[str, int], list[str]]:
+    started: list[str] = []
+    cfg = {**CFG, "worker": {**(CFG.get("worker") or {}), "on_restart": mode}}
+    done = worker.recover_interrupted_jobs(
+        r, cfg, "w-new", start_job=lambda job_id, resume=False: started.append(f"{job_id}:{resume}")
+    )
+    return done, started
+
+
+def test_recovery_requeues_resumes_and_fails() -> None:
+    r = FakeRedis()
+    queue = CFG["redis"]["queue_key"]
+    _interrupted(r, "not-started")
+    _interrupted(
+        r,
+        "in-task",
+        state=RestoreState.RESTORING.value,
+        pve_upid="UPID:pve:1",
+        phase=worker.PHASE_RESTORE_TASK,
+    )
+    _interrupted(r, "submitting", state=RestoreState.RESTORING.value, phase=worker.PHASE_SUBMIT)
+    _interrupted(
+        r,
+        "post",
+        state=RestoreState.RESTORING.value,
+        pve_upid="UPID:pve:2",
+        phase=worker.PHASE_POST_RESTORE,
+    )
+
+    done, started = _recover(r)
+
+    assert done == {"requeued": 1, "resumed": 1, "failed": 2}
+    assert r.lrange(queue, 0, -1) == ["not-started"]
+    assert started == ["in-task:True"]
+    for job_id in ("submitting", "post"):
+        data = jobstore.get(CFG, job_id)
+        assert data["state"] == RestoreState.FAILED.value
+        assert "check VMID 3500 on node pve" in data["error"]
+    assert "post-restore" in jobstore.get(CFG, "post")["error"]
+    # Nothing is left to recover, and the resumed job is held by the new worker.
+    assert jobstore.expired_claims(CFG) == []
+    assert jobstore.claim(CFG, "in-task", "someone-else", lease_sec=60) == "gone"
+    assert _recover(r)[0] == {"requeued": 0, "resumed": 0, "failed": 0}
+
+
+def test_recovery_fail_mode_fails_every_interrupted_job() -> None:
+    r = FakeRedis()
+    _interrupted(r, "not-started")
+    _interrupted(
+        r,
+        "in-task",
+        state=RestoreState.RESTORING.value,
+        pve_upid="UPID:pve:1",
+        phase=worker.PHASE_RESTORE_TASK,
+    )
+
+    done, started = _recover(r, mode="fail")
+
+    assert done == {"requeued": 0, "resumed": 0, "failed": 2}
+    assert started == []
+    assert r.lrange(CFG["redis"]["queue_key"], 0, -1) == []
+    for job_id in ("not-started", "in-task"):
+        data = jobstore.get(CFG, job_id)
+        assert data["state"] == RestoreState.FAILED.value
+        assert "worker.on_restart: fail" in data["error"]
+
+
+def test_recovery_leaves_live_claims_alone() -> None:
+    r = FakeRedis()
+    _seed_job(r, "busy", state=RestoreState.RESTORING.value, phase=worker.PHASE_SUBMIT)
+    assert jobstore.claim(CFG, "busy", "live-worker", lease_sec=60) == "claimed"
+
+    assert _recover(r)[0] == {"requeued": 0, "resumed": 0, "failed": 0}
+    assert jobstore.get(CFG, "busy")["state"] == RestoreState.RESTORING.value
+
+
+def test_recovery_requeues_pending_jobs_lost_from_the_queue() -> None:
+    r = FakeRedis()
+    queue = CFG["redis"]["queue_key"]
+    _seed_job(r, "lost", created_at="2026-08-01T00:00:00+00:00")
+    _seed_job(r, "queued", created_at="2026-08-01T00:00:00+00:00")
+    r.rpush(queue, "queued")
+    # Just created: its id may not be on the queue yet.
+    _seed_job(r, "fresh", created_at=jobstore.now_iso())
+
+    done, _ = _recover(r)
+
+    assert done["requeued"] == 1
+    assert r.lrange(queue, 0, -1) == ["queued", "lost"]

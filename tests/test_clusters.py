@@ -17,6 +17,7 @@ from app.clusters import (
 )
 from app.jobs import enqueue_restores
 from app.sources import load_sources
+from app import jobstore
 
 
 def test_legacy_proxmox_shim_to_default_cluster() -> None:
@@ -176,5 +177,5 @@ def test_enqueue_stores_pve_cluster_id(monkeypatch: pytest.MonkeyPatch) -> None:
     assert result["pve_cluster_id"] == "default"
     assert result["enqueued"] == 1
     job_id = result["job_ids"][0]
-    data = r.hgetall(f"job:{job_id}")
+    data = jobstore.get(cfg, job_id)
     assert data.get("pve_cluster_id") == "default"

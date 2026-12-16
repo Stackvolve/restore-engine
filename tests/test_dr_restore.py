@@ -6,6 +6,7 @@ from typing import Any
 
 import pytest
 
+from app import jobstore
 from app.jobs import enqueue_restores
 
 
@@ -88,7 +89,7 @@ def test_enqueue_dr_uses_source_vmid(monkeypatch: pytest.MonkeyPatch) -> None:
     # Equal sizes → higher VMID first (largest-first tie-break); source VMIDs kept.
     assert result["proxmox_vmids_assigned"] == [110, 109]
     assert result["restore_mode"] == "dr"
-    jobs = list(r.hashes.values())
+    jobs = jobstore.list_jobs(CFG)
     assert {j["proxmox_vmid"] for j in jobs} == {"109", "110"}
     assert all(j["restore_mode"] == "dr" for j in jobs)
     assert all(j["unique"] == "0" for j in jobs)

@@ -15,7 +15,7 @@ from typing import Any, Callable
 import redis
 from sqlalchemy import delete, select
 
-from app import db, docstore
+from app import db, docstore, jobstore
 from app.client_errors import public_error_message
 from app.tables import cleanups as cleanups_table
 from app.tables import plan_groups as plan_groups_table
@@ -1661,13 +1661,9 @@ def advance_plan_runs(
     cfg: dict[str, Any],
     *,
     enqueue_fn: Callable[..., dict[str, Any]],
-    job_key_fn: Callable[[dict[str, Any], str], str] | None = None,
 ) -> int:
     """Advance active plan runs: enqueue next group or finish. Returns runs touched."""
-    from app.jobs import job_key as default_job_key
 
-    if job_key_fn is None:
-        job_key_fn = default_job_key
 
     touched = 0
     for run_id in active_plan_run_ids(cfg):
@@ -1694,7 +1690,7 @@ def advance_plan_runs(
             run["finished_at"] = utc_now_iso()
             run["current_group_index"] = idx
             save_plan_run(r, cfg, run)
-            _finalize_plan_run_report(r, cfg, run, job_key_fn=job_key_fn)
+            _finalize_plan_run_report(r, cfg, run)
             touched += 1
             continue
 
@@ -1747,8 +1743,9 @@ def advance_plan_runs(
             continue
 
         states = []
+        found = jobstore.get_many(cfg, current_jobs)
         for job_id in current_jobs:
-            data = r.hgetall(job_key_fn(cfg, job_id))
+            data = found.get(str(job_id))
             states.append((data or {}).get("state") or RestoreState.PENDING.value)
 
         if not all(s in TERMINAL_JOB_STATES for s in states):
@@ -1761,7 +1758,7 @@ def advance_plan_runs(
             run["error"] = f"{len(failed)} job(s) failed in group index {idx}"
             run["finished_at"] = utc_now_iso()
             save_plan_run(r, cfg, run)
-            _finalize_plan_run_report(r, cfg, run, job_key_fn=job_key_fn)
+            _finalize_plan_run_report(r, cfg, run)
             touched += 1
             continue
         if cancelled and not any(s == RestoreState.COMPLETED.value for s in states) and all(
@@ -1770,7 +1767,7 @@ def advance_plan_runs(
             run["status"] = PlanRunStatus.CANCELLED.value
             run["finished_at"] = utc_now_iso()
             save_plan_run(r, cfg, run)
-            _finalize_plan_run_report(r, cfg, run, job_key_fn=job_key_fn)
+            _finalize_plan_run_report(r, cfg, run)
             touched += 1
             continue
 
@@ -1789,7 +1786,7 @@ def advance_plan_runs(
             run["finished_at"] = utc_now_iso()
             run["current_group_index"] = next_idx
             save_plan_run(r, cfg, run)
-            _finalize_plan_run_report(r, cfg, run, job_key_fn=job_key_fn)
+            _finalize_plan_run_report(r, cfg, run)
             touched += 1
             continue
 
@@ -1801,18 +1798,16 @@ def advance_plan_runs(
 
 
 def aggregate_plan_run(
-    r: redis.Redis, cfg: dict[str, Any], run: dict[str, Any], *, job_key_fn: Callable | None = None
+    r: redis.Redis, cfg: dict[str, Any], run: dict[str, Any]
 ) -> dict[str, Any]:
     """Attach per-job summaries for UI/API."""
-    from app.jobs import job_key as default_job_key
 
-    if job_key_fn is None:
-        job_key_fn = default_job_key
 
     jobs: list[dict[str, Any]] = []
+    found = jobstore.get_many(cfg, [j for ids in run.get("job_ids_by_group") or [] for j in ids or []])
     for group_index, job_ids in enumerate(run.get("job_ids_by_group") or []):
         for job_id in job_ids:
-            data = r.hgetall(job_key_fn(cfg, job_id)) or {}
+            data = found.get(str(job_id)) or {}
             jobs.append(
                 {
                     "job_id": job_id,
@@ -1857,29 +1852,27 @@ def _finalize_plan_run_report(
     r: redis.Redis,
     cfg: dict[str, Any],
     run: dict[str, Any],
-    *,
-    job_key_fn: Callable | None = None,
 ) -> dict[str, Any]:
     """Generate and attach a compliance report when a plan run becomes terminal."""
     if run.get("report_id"):
         if run.get("auto_teardown") and not run.get("teardown_status"):
             try:
-                teardown_plan_run(r, cfg, run, job_key_fn=job_key_fn)
+                teardown_plan_run(r, cfg, run)
             except Exception:
                 pass
         run = get_plan_run(r, cfg, str(run.get("id") or "")) or run
         try:
-            apply_assurance_from_run(r, cfg, run, job_key_fn=job_key_fn)
+            apply_assurance_from_run(r, cfg, run)
         except Exception:
             pass
         run = get_plan_run(r, cfg, str(run.get("id") or "")) or run
         if not run.get("notification_sent"):
-            _send_plan_run_notification(r, cfg, run, job_key_fn=job_key_fn)
+            _send_plan_run_notification(r, cfg, run)
         return get_plan_run(r, cfg, str(run.get("id") or "")) or run
     try:
         from app import reports as reports_module
 
-        aggregated = aggregate_plan_run(r, cfg, run, job_key_fn=job_key_fn)
+        aggregated = aggregate_plan_run(r, cfg, run)
         plan = get_plan(r, cfg, str(run.get("plan_id") or ""))
         rep = reports_module.save_run_report(cfg, plan=plan, run=aggregated)
         run = {**run, "report_id": rep["id"], "rto_sec": (rep.get("meta") or {}).get("rto_sec")}
@@ -1892,17 +1885,17 @@ def _finalize_plan_run_report(
         pass
     if run.get("auto_teardown") and not run.get("teardown_status"):
         try:
-            teardown_plan_run(r, cfg, run, job_key_fn=job_key_fn)
+            teardown_plan_run(r, cfg, run)
         except Exception:
             pass
     run = get_plan_run(r, cfg, str(run.get("id") or "")) or run
     try:
-        apply_assurance_from_run(r, cfg, run, job_key_fn=job_key_fn)
+        apply_assurance_from_run(r, cfg, run)
     except Exception:
         pass
     run = get_plan_run(r, cfg, str(run.get("id") or "")) or run
     if not run.get("notification_sent"):
-        _send_plan_run_notification(r, cfg, run, job_key_fn=job_key_fn)
+        _send_plan_run_notification(r, cfg, run)
     return get_plan_run(r, cfg, str(run.get("id") or "")) or run
 
 
@@ -1910,13 +1903,11 @@ def _send_plan_run_notification(
     r: redis.Redis,
     cfg: dict[str, Any],
     run: dict[str, Any],
-    *,
-    job_key_fn: Callable | None = None,
 ) -> None:
     try:
         from app import notifications as notifications_module
 
-        aggregated = aggregate_plan_run(r, cfg, run, job_key_fn=job_key_fn)
+        aggregated = aggregate_plan_run(r, cfg, run)
         notifications_module.notify_plan_run_terminal(cfg, run=aggregated)
     except Exception:
         pass
@@ -2012,8 +2003,6 @@ def apply_assurance_from_run(
     r: redis.Redis,
     cfg: dict[str, Any],
     run: dict[str, Any],
-    *,
-    job_key_fn: Callable | None = None,
 ) -> dict[str, Any] | None:
     """Update plan assurance fields from a terminal drill run. Returns updated plan or None."""
     if run.get("assurance_evaluated"):
@@ -2026,7 +2015,7 @@ def apply_assurance_from_run(
             pass
         return plan
 
-    aggregated = aggregate_plan_run(r, cfg, run, job_key_fn=job_key_fn)
+    aggregated = aggregate_plan_run(r, cfg, run)
     jobs = list(aggregated.get("jobs") or [])
     status, detail, rto = evaluate_assurance_policy(plan, aggregated, jobs)
     updated = {
@@ -2166,14 +2155,9 @@ def collect_plan_run_targets(
     r: redis.Redis,
     cfg: dict[str, Any],
     run: dict[str, Any],
-    *,
-    job_key_fn: Callable | None = None,
 ) -> list[dict[str, Any]]:
     """Unique (vmid, node) targets restored by this plan run."""
-    from app.jobs import job_key as default_job_key
 
-    if job_key_fn is None:
-        job_key_fn = default_job_key
 
     by_vmid: dict[int, str] = {}
     for t in run.get("assigned_targets") or []:
@@ -2187,9 +2171,10 @@ def collect_plan_run_targets(
         if vid not in by_vmid or (node and not by_vmid[vid]):
             by_vmid[vid] = node
 
+    found = jobstore.get_many(cfg, [j for ids in run.get("job_ids_by_group") or [] for j in ids or []])
     for group_ids in run.get("job_ids_by_group") or []:
         for job_id in group_ids or []:
-            data = r.hgetall(job_key_fn(cfg, job_id)) or {}
+            data = found.get(str(job_id)) or {}
             try:
                 vid = int(data.get("proxmox_vmid") or 0)
             except (TypeError, ValueError):
@@ -2208,7 +2193,6 @@ def teardown_plan_run(
     cfg: dict[str, Any],
     run: dict[str, Any] | str,
     *,
-    job_key_fn: Callable | None = None,
     destroy_fn: Callable[..., None] | None = None,
     find_node_fn: Callable[..., str | None] | None = None,
     connect_fn: Callable | None = None,
@@ -2220,7 +2204,6 @@ def teardown_plan_run(
     provenance for unmarked leftovers). Per-VM progress is written to the run
     hash as teardown proceeds (``pending`` → ``destroying`` → ``gone`` / ``failed``).
     """
-    from app.jobs import job_key as default_job_key
     from app.pve_client import (
         GuestOwnershipError,
         batch_id_from_plan_run_id,
@@ -2233,8 +2216,6 @@ def teardown_plan_run(
         remove_qemu_from_ha,
     )
 
-    if job_key_fn is None:
-        job_key_fn = default_job_key
     if isinstance(run, str):
         loaded = get_plan_run(r, cfg, run)
         if not loaded:
@@ -2255,7 +2236,7 @@ def teardown_plan_run(
     )
     destroy_timeout = destroy_task_timeout_sec(cfg)
 
-    targets = collect_plan_run_targets(r, cfg, run, job_key_fn=job_key_fn)
+    targets = collect_plan_run_targets(r, cfg, run)
     results: list[dict[str, Any]] = [
         {
             "vmid": int(t["vmid"]),
@@ -2655,36 +2636,30 @@ def cancel_plan_run(
     r: redis.Redis,
     cfg: dict[str, Any],
     run_id: str,
-    *,
-    job_key_fn: Callable | None = None,
 ) -> dict[str, Any]:
     """Stop advancing a plan run: cancel PENDING jobs, request cancel on RESTORING."""
-    from app.jobs import job_key as default_job_key
 
-    if job_key_fn is None:
-        job_key_fn = default_job_key
 
     run = get_plan_run(r, cfg, run_id)
     if not run:
         raise ValueError(f"Plan run not found: {run_id}")
     if run.get("status") not in _ACTIVE_PLAN_STATUSES:
-        return aggregate_plan_run(r, cfg, run, job_key_fn=job_key_fn)
+        return aggregate_plan_run(r, cfg, run)
 
     queue_key = cfg["redis"]["queue_key"]
     cancelled_pending = 0
     cancel_requested = 0
     for group_ids in run.get("job_ids_by_group") or []:
         for job_id in group_ids or []:
-            key = job_key_fn(cfg, job_id)
-            data = r.hgetall(key) or {}
+            data = jobstore.get(cfg, job_id)
             if not data:
                 continue
             state = data.get("state") or RestoreState.PENDING.value
             if state == RestoreState.PENDING.value:
-                pipe = r.pipeline(transaction=True)
-                pipe.hset(
-                    key,
-                    mapping={
+                jobstore.update_fields(
+                    cfg,
+                    job_id,
+                    {
                         "state": RestoreState.CANCELLED.value,
                         "updated_at": utc_now_iso(),
                         "error": "Cancelled with plan run",
@@ -2693,11 +2668,10 @@ def cancel_plan_run(
                         "speed_bps": "",
                     },
                 )
-                pipe.lrem(queue_key, 0, job_id)
-                pipe.execute()
+                r.lrem(queue_key, 0, job_id)
                 cancelled_pending += 1
             elif state == RestoreState.RESTORING.value:
-                r.hset(key, mapping={"cancel_requested": "1", "updated_at": utc_now_iso()})
+                jobstore.update_fields(cfg, job_id, {"cancel_requested": "1", "updated_at": utc_now_iso()})
                 cancel_requested += 1
 
     run["pending_group_rows"] = []
@@ -2709,5 +2683,5 @@ def cancel_plan_run(
         "cancel_requested_restoring": cancel_requested,
     }
     save_plan_run(r, cfg, run)
-    _finalize_plan_run_report(r, cfg, run, job_key_fn=job_key_fn)
-    return aggregate_plan_run(r, cfg, get_plan_run(r, cfg, run_id) or run, job_key_fn=job_key_fn)
+    _finalize_plan_run_report(r, cfg, run)
+    return aggregate_plan_run(r, cfg, get_plan_run(r, cfg, run_id) or run)

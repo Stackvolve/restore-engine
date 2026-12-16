@@ -120,7 +120,7 @@ def test_postgres_urls_use_psycopg3_and_hide_password(monkeypatch: pytest.Monkey
 def test_upgrade_is_idempotent_and_reports_revision() -> None:
     db.upgrade({})
     db.upgrade({})
-    assert db.current_revision({}) == "0002"
+    assert db.current_revision({}) == "0003"
 
 
 def test_new_database_is_created_in_data_dir(monkeypatch: pytest.MonkeyPatch, tmp_path: Any) -> None:
@@ -137,7 +137,7 @@ def test_new_database_is_created_in_data_dir(monkeypatch: pytest.MonkeyPatch, tm
 def test_import_copies_audit_and_reports_once() -> None:
     snap = _snapshot()
     done = redis_import.import_all(snap, {})
-    assert done == {"audit": 2, "reports": 2, "groups": 0, "locations": 0, "plans": 0, "plan_runs": 0, "cleanups": 0}
+    assert done == {"audit": 2, "reports": 2, "groups": 0, "locations": 0, "plans": 0, "plan_runs": 0, "cleanups": 0, "jobs": 0}
 
     items = audit.list_audit({})
     assert [e["action"] for e in items] == ["plan.run", "restore.enqueue"]
@@ -247,7 +247,7 @@ def test_command_line_import_finishes(tmp_path: Any) -> None:
         [sys.executable, "-m", "app.db", "upgrade"], env=env, capture_output=True, text=True, timeout=60
     )
     assert out.returncode == 0, out.stderr
-    assert "revision 0002" in out.stdout
+    assert "revision 0003" in out.stdout
     out = subprocess.run(
         [sys.executable, "-m", "app.db", "import-redis"], env=env, capture_output=True, text=True, timeout=60
     )
@@ -312,3 +312,50 @@ def test_cleanup_progress_expires(monkeypatch: pytest.MonkeyPatch) -> None:
     assert plans.get_cleanup_progress(None, cfg, "b1")["results"] == [1]
     monkeypatch.setattr(plans, "utc_now_iso", lambda: "2999-01-01T00:00:00+00:00")
     assert plans.get_cleanup_progress(None, cfg, "b1") is None
+
+
+def test_import_copies_jobs_and_logs() -> None:
+    from sqlalchemy import select
+
+    from app import jobstore, worker
+    from app.tables import jobs
+
+    def job(job_id: str, state: str, **extra: str) -> dict[str, str]:
+        return {
+            "job_id": job_id,
+            "state": state,
+            "proxmox_node": "pve",
+            "proxmox_vmid": "900",
+            "created_at": "2026-11-01T00:00:00+00:00",
+            "updated_at": "2026-11-01T00:00:00+00:00",
+            **extra,
+        }
+
+    snap = RedisSnapshot(
+        hashes={
+            "restore:job:done": job("done", "COMPLETED"),
+            "restore:job:queued": job("queued", "PENDING"),
+            "restore:job:waiting": job("waiting", "RESTORING", pve_upid="UPID:pve:1"),
+            "restore:job:stamped": job("stamped", "RESTORING", pve_upid="UPID:pve:2", managed_marked="1"),
+            "restore:job:early": job("early", "RESTORING"),
+        },
+        lists={"restore:job:done:log": ['{"message": "one"}', '{"message": "two"}']},
+        ttls={"restore:job:done": 3600},
+    )
+    done = redis_import.import_all(snap, {})
+    assert done["jobs"] == 5
+    assert jobstore.get({}, "done")["state"] == "COMPLETED"
+    assert jobstore.read_log({}, "done") == ['{"message": "one"}', '{"message": "two"}']
+
+    with db.engine({}).connect() as conn:
+        rows = {row.id: row for row in conn.execute(select(jobs))}
+    # A finished job keeps the time it had left; unfinished ones get a lapsed claim.
+    assert rows["done"].expires_at and rows["done"].worker_id is None
+    assert {k for k, row in rows.items() if row.worker_id} == {"queued", "waiting", "stamped", "early"}
+    assert set(jobstore.expired_claims({})) == {"queued", "waiting", "stamped", "early"}
+    # Where each restoring job stood, for recovery.
+    assert jobstore.get({}, "waiting")["phase"] == worker.PHASE_RESTORE_TASK
+    assert jobstore.get({}, "stamped")["phase"] == worker.PHASE_POST_RESTORE
+    assert jobstore.get({}, "early")["phase"] == worker.PHASE_SUBMIT
+
+    assert redis_import.import_all(snap, {}) == {}

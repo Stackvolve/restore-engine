@@ -10,6 +10,7 @@ from app.jobs import (
     sort_rows_largest_first,
 )
 from tests.test_plans import FakeRedis
+from app import jobstore
 
 
 def test_sort_rows_largest_first_prefers_nonzero_then_size() -> None:
@@ -105,14 +106,14 @@ def test_enqueue_rpush_order_largest_first(monkeypatch: pytest.MonkeyPatch) -> N
     queue = r.lrange("restore:queue", 0, -1)
     names = []
     for job_id in queue:
-        data = r.hgetall(f"restore:job:{job_id}")
+        data = jobstore.get(cfg, job_id)
         names.append(data.get("vm_name"))
     assert names == ["vm102", "vm103", "vm101"]
     # Normal VMIDs follow size order (largest first).
     assert result["proxmox_vmids_assigned"] == [5000, 5001, 5002]
     vmids_by_name = {}
     for job_id in queue:
-        data = r.hgetall(f"restore:job:{job_id}")
+        data = jobstore.get(cfg, job_id)
         vmids_by_name[data["vm_name"]] = int(data["proxmox_vmid"])
     assert vmids_by_name == {"vm102": 5000, "vm103": 5001, "vm101": 5002}
 
@@ -139,6 +140,6 @@ def test_enqueue_preserves_call_order_when_disabled(monkeypatch: pytest.MonkeyPa
         bwlimit=0,
     )
     queue = r.lrange("restore:queue", 0, -1)
-    names = [r.hgetall(f"restore:job:{jid}").get("vm_name") for jid in queue]
+    names = [jobstore.get(cfg, jid).get("vm_name") for jid in queue]
     assert names == ["vm101", "vm102", "vm103"]
     assert result["proxmox_vmids_assigned"] == [5000, 5001, 5002]

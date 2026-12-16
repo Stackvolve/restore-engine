@@ -7,7 +7,8 @@ from typing import Any
 
 import pytest
 
-from app.concurrency import reconcile_slots, release_slot, try_acquire_slot
+from app import jobstore
+from app.concurrency import active_slots
 from app.jobs import enqueue_restores
 from app.plans import normalize_location, plans_due_for_schedule
 from app.pve_client import apply_network_isolation
@@ -184,7 +185,7 @@ def test_enqueue_stores_network_and_http(monkeypatch: pytest.MonkeyPatch) -> Non
         network_mode="unlink",
         http_check_url="http://10.0.0.1/health",
     )
-    job = list(r.hashes.values())[0]
+    job = jobstore.list_jobs(CFG)[0]
     assert job["network_mode"] == "unlink"
     assert job["http_check_url"] == "http://10.0.0.1/health"
     assert result["job_ids"]
@@ -220,7 +221,7 @@ def test_enqueue_dr_overwrite_destroys(monkeypatch: pytest.MonkeyPatch) -> None:
     )
     assert destroyed == [("pve1", 109)]
     assert result["proxmox_vmids_assigned"] == [109]
-    job = list(r.hashes.values())[0]
+    job = jobstore.list_jobs(CFG)[0]
     assert job["overwrite"] == "1"
     assert job["force"] == "1"
 
@@ -300,18 +301,24 @@ def test_plans_due_for_schedule() -> None:
 
 
 def test_concurrency_slots() -> None:
-    r = FakeRedis()
-    assert try_acquire_slot(r, CFG, limit=2) is True  # type: ignore[arg-type]
-    assert try_acquire_slot(r, CFG, limit=2) is True  # type: ignore[arg-type]
-    assert try_acquire_slot(r, CFG, limit=2) is False  # type: ignore[arg-type]
-    release_slot(r, CFG)  # type: ignore[arg-type]
-    assert try_acquire_slot(r, CFG, limit=2) is True  # type: ignore[arg-type]
+    for job_id in ("a", "b", "c"):
+        jobstore.create(CFG, job_id, {"job_id": job_id, "state": "PENDING"})
+    assert jobstore.claim(CFG, "a", "w1", lease_sec=60, limit=2) == "claimed"
+    assert jobstore.claim(CFG, "b", "w2", lease_sec=60, limit=2) == "claimed"
+    assert jobstore.claim(CFG, "c", "w1", lease_sec=60, limit=2) == "full"
+    assert active_slots(None, CFG) == 2
+    # A finished job frees its slot without a release.
+    jobstore.update_fields(CFG, "a", {"state": "COMPLETED"})
+    assert jobstore.claim(CFG, "c", "w1", lease_sec=60, limit=2) == "claimed"
 
 
-def test_reconcile_slots_clears_leaks() -> None:
-    r = FakeRedis()
-    r.set("test:slots", "2")
-    r.hset("test:job:a", mapping={"state": "PENDING"})
-    r.hset("test:job:b", mapping={"state": "RESTORING"})
-    assert reconcile_slots(r, CFG) == 1  # type: ignore[arg-type]
-    assert r.get("test:slots") == "1"
+def test_lapsed_claims_free_their_slots() -> None:
+    jobstore.create(CFG, "a", {"job_id": "a", "state": "RESTORING"})
+    jobstore.create(CFG, "b", {"job_id": "b", "state": "PENDING"})
+    assert jobstore.claim(CFG, "a", "dead-worker", lease_sec=-1) == "claimed"
+    assert active_slots(None, CFG) == 0
+    assert jobstore.expired_claims(CFG) == ["a"]
+    # Another worker may take a job whose claim lapsed, not one that is live.
+    assert jobstore.claim(CFG, "a", "w2", lease_sec=60) == "claimed"
+    assert jobstore.claim(CFG, "a", "w3", lease_sec=60) == "gone"
+    assert jobstore.renew(CFG, "w2", lease_sec=60) == 1

@@ -7,6 +7,7 @@ import pytest
 from app.jobs import enqueue_restores, reserved_vmids_from_jobs
 from app.states import RestoreState
 from tests.test_plans import FakeRedis
+from app import jobstore
 
 
 def _cfg() -> dict:
@@ -61,6 +62,6 @@ def test_successive_pending_batches_get_distinct_vmids(monkeypatch: pytest.Monke
     assert second["proxmox_vmids_assigned"] == [5001]
     assert reserved_vmids_from_jobs(r, cfg, cluster_id="default") == {5000, 5001}
 
-    job0 = r.hgetall("restore:job:" + first["job_ids"][0])
+    job0 = jobstore.get(cfg, first["job_ids"][0])
     assert job0["force"] == "0"
     assert job0["state"] == RestoreState.PENDING.value

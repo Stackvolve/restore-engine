@@ -26,7 +26,8 @@ from app import ui as ui_module
 from app import plans as plans_module
 from app.client_errors import public_error_message
 from app.login_security import is_password_hash
-from app.jobs import enqueue_restores, job_key
+from app import jobstore
+from app.jobs import enqueue_restores
 from app.pbs_client import list_vm_backups
 from app.pbs_wire import estimate_fidx_usage_cached
 from app.metrics_collect import collect_infra_snapshot, monitoring_config
@@ -1288,7 +1289,7 @@ def api_run_plan(plan_id: str, request: Request, body: PlanRunRequest) -> dict[s
         "plan.run",
         {"plan_id": plan_id, "run_id": run.get("id"), "drill": drill, "overwrite": body.overwrite},
     )
-    return plans_module.aggregate_plan_run(r, cfg, run, job_key_fn=job_key)
+    return plans_module.aggregate_plan_run(r, cfg, run)
 
 
 @api.get("/plan-runs")
@@ -1296,7 +1297,7 @@ def api_list_plan_runs(plan_id: str | None = None, limit: int = 50) -> list[dict
     cfg = load_config()
     r = redis_client()
     runs = plans_module.list_plan_runs(r, cfg, plan_id=plan_id, limit=limit)
-    return [plans_module.aggregate_plan_run(r, cfg, run, job_key_fn=job_key) for run in runs]
+    return [plans_module.aggregate_plan_run(r, cfg, run) for run in runs]
 
 
 @api.get("/plan-runs/{run_id}")
@@ -1306,7 +1307,7 @@ def api_get_plan_run(run_id: str) -> dict[str, Any]:
     run = plans_module.get_plan_run(r, cfg, run_id)
     if not run:
         raise HTTPException(status_code=404, detail="Plan run not found")
-    return plans_module.aggregate_plan_run(r, cfg, run, job_key_fn=job_key)
+    return plans_module.aggregate_plan_run(r, cfg, run)
 
 
 @api.post("/plan-runs/{run_id}/cancel")
@@ -1315,7 +1316,7 @@ def api_cancel_plan_run(run_id: str) -> dict[str, Any]:
     cfg = load_config()
     r = redis_client()
     try:
-        return plans_module.cancel_plan_run(r, cfg, run_id, job_key_fn=job_key)
+        return plans_module.cancel_plan_run(r, cfg, run_id)
     except ValueError as exc:
         raise _http_value_error(exc) from exc
 
@@ -1342,16 +1343,16 @@ def api_teardown_plan_run(run_id: str, body: PlanTeardownRequest | None = None) 
             PlanRunStatus.STARTING.value,
             PlanRunStatus.RUNNING.value,
         } and body.force:
-            plans_module.cancel_plan_run(r, cfg, run_id, job_key_fn=job_key)
+            plans_module.cancel_plan_run(r, cfg, run_id)
             run = plans_module.get_plan_run(r, cfg, run_id) or run
-        updated = plans_module.teardown_plan_run(r, cfg, run, job_key_fn=job_key)
+        updated = plans_module.teardown_plan_run(r, cfg, run)
     except ValueError as exc:
         raise _http_value_error(exc) from exc
     except Exception as exc:
         raise HTTPException(
             status_code=502, detail=public_error_message(exc, prefix="Teardown failed")
         ) from exc
-    return plans_module.aggregate_plan_run(r, cfg, updated, job_key_fn=job_key)
+    return plans_module.aggregate_plan_run(r, cfg, updated)
 
 
 def _require_plan_run_cleanup_enabled(cfg: dict[str, Any]) -> None:
@@ -1613,7 +1614,7 @@ def api_assure_plan(plan_id: str, request: Request, body: PlanAssureRequest | No
     except ValueError as exc:
         raise _http_value_error(exc) from exc
     _audit_action(request, "plan.assure", {"plan_id": plan_id, "run_id": run.get("id")})
-    return plans_module.aggregate_plan_run(r, cfg, run, job_key_fn=job_key)
+    return plans_module.aggregate_plan_run(r, cfg, run)
 
 
 @api.get("/assurance/dashboard")
@@ -1802,8 +1803,7 @@ def list_audit_log(offset: int = 0, limit: int = 100) -> dict[str, Any]:
 @api.get("/jobs/{job_id}", response_model=JobRecord)
 def get_job(job_id: str) -> JobRecord:
     cfg = load_config()
-    r = redis_client()
-    data = r.hgetall(job_key(cfg, job_id))
+    data = jobstore.get(cfg, job_id)
     if not data:
         raise HTTPException(status_code=404, detail="Job not found")
     return _hash_to_record(data)
@@ -1813,35 +1813,29 @@ def get_job(job_id: str) -> JobRecord:
 def stop_job(job_id: str) -> JobRecord:
     cfg = load_config()
     r = redis_client()
-    key = job_key(cfg, job_id)
-    data = r.hgetall(key)
+    data = jobstore.get(cfg, job_id)
     if not data:
         raise HTTPException(status_code=404, detail="Job not found")
     state = data.get("state", RestoreState.PENDING.value)
     if state in {RestoreState.COMPLETED.value, RestoreState.FAILED.value, RestoreState.CANCELLED.value}:
         return _hash_to_record(data)
-    pipe = r.pipeline(transaction=True)
-    pipe.hset(key, "cancel_requested", "1")
-    pipe.lrem(cfg["redis"]["queue_key"], 0, job_id)
-    pipe.execute()
-    data = r.hgetall(key)
+    # The running worker sees cancel_requested and stops the PVE task.
+    jobstore.update_fields(cfg, job_id, {"cancel_requested": "1"})
+    r.lrem(cfg["redis"]["queue_key"], 0, job_id)
+    data = jobstore.get(cfg, job_id)
     if data.get("state") == RestoreState.PENDING.value:
-        r.hset(
-            key,
-            mapping={
-                "state": RestoreState.CANCELLED.value,
-                "updated_at": utc_now_iso(),
-            },
+        jobstore.update_fields(
+            cfg,
+            job_id,
+            {"state": RestoreState.CANCELLED.value, "updated_at": utc_now_iso()},
         )
-    return _hash_to_record(r.hgetall(key))
+    return _hash_to_record(jobstore.get(cfg, job_id))
 
 
 @api.get("/jobs/{job_id}/log")
 def get_job_log(job_id: str, limit: int = 200) -> list[dict[str, Any]]:
     cfg = load_config()
-    r = redis_client()
-    log_key = f"{job_key(cfg, job_id)}{cfg['redis']['job_log_suffix']}"
-    lines = r.lrange(log_key, -limit, -1)
+    lines = jobstore.read_log(cfg, job_id, limit=limit)
     parsed: list[dict[str, Any]] = []
     for line in lines:
         try:

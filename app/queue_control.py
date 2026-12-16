@@ -7,7 +7,7 @@ from typing import Any
 
 import redis
 
-from app.jobs import job_key
+from app import jobstore
 from app.states import RestoreState
 
 
@@ -37,43 +37,21 @@ def set_queue_paused(r: redis.Redis, cfg: dict[str, Any], paused: bool) -> None:
 
 
 def collect_job_stats(r: redis.Redis, cfg: dict[str, Any], *, max_concurrent: int) -> dict[str, Any]:
-    """Scan job hashes for state counts and aggregate in-flight metrics."""
-    prefix = cfg["redis"]["job_key_prefix"]
-    suffix = cfg["redis"]["job_log_suffix"]
-    counts = {
-        "active": 0,
-        "pending": 0,
-        "completed": 0,
-        "failed": 0,
-        "cancelled": 0,
-    }
+    """State counts and aggregate in-flight metrics of all jobs."""
+    by_state = jobstore.count_by_state(cfg)
     speed_sum = 0.0
     eta_values: list[int] = []
-    for key in r.scan_iter(f"{prefix}*", count=200):
-        if key.endswith(suffix):
-            continue
-        data = r.hgetall(key) or {}
-        state = data.get("state") or ""
-        if state == RestoreState.RESTORING.value:
-            counts["active"] += 1
-            try:
-                speed_sum += float(data.get("speed_bps") or 0)
-            except (TypeError, ValueError):
-                pass
-            try:
-                eta = int(data.get("eta_sec") or 0)
-                if eta > 0:
-                    eta_values.append(eta)
-            except (TypeError, ValueError):
-                pass
-        elif state == RestoreState.PENDING.value:
-            counts["pending"] += 1
-        elif state == RestoreState.COMPLETED.value:
-            counts["completed"] += 1
-        elif state == RestoreState.FAILED.value:
-            counts["failed"] += 1
-        elif state == RestoreState.CANCELLED.value:
-            counts["cancelled"] += 1
+    for data in jobstore.list_jobs(cfg, states=[RestoreState.RESTORING.value]):
+        try:
+            speed_sum += float(data.get("speed_bps") or 0)
+        except (TypeError, ValueError):
+            pass
+        try:
+            eta = int(data.get("eta_sec") or 0)
+            if eta > 0:
+                eta_values.append(eta)
+        except (TypeError, ValueError):
+            pass
 
     queue_len = int(r.llen(cfg["redis"]["queue_key"]) or 0)
     worst_eta = max(eta_values) if eta_values else None
@@ -83,11 +61,11 @@ def collect_job_stats(r: redis.Redis, cfg: dict[str, Any], *, max_concurrent: in
         median_eta = ordered[len(ordered) // 2]
 
     return {
-        "active": counts["active"],
-        "pending": counts["pending"],
-        "completed": counts["completed"],
-        "failed": counts["failed"],
-        "cancelled": counts["cancelled"],
+        "active": by_state.get(RestoreState.RESTORING.value, 0),
+        "pending": by_state.get(RestoreState.PENDING.value, 0),
+        "completed": by_state.get(RestoreState.COMPLETED.value, 0),
+        "failed": by_state.get(RestoreState.FAILED.value, 0),
+        "cancelled": by_state.get(RestoreState.CANCELLED.value, 0),
         "queue_length": queue_len,
         "max_concurrent": max(1, int(max_concurrent)),
         "paused": is_queue_paused(r, cfg),
@@ -95,6 +73,14 @@ def collect_job_stats(r: redis.Redis, cfg: dict[str, Any], *, max_concurrent: in
         "worst_eta_sec": worst_eta,
         "median_eta_sec": median_eta,
     }
+
+
+_DRAINED = {
+    "state": RestoreState.CANCELLED.value,
+    "error": "Cancelled by queue stop (pending drain)",
+    "eta_sec": "",
+    "speed_bps": "",
+}
 
 
 def drain_pending_jobs(r: redis.Redis, cfg: dict[str, Any]) -> dict[str, Any]:
@@ -114,43 +100,19 @@ def drain_pending_jobs(r: redis.Redis, cfg: dict[str, Any]) -> dict[str, Any]:
         job_id = str(job_id).strip()
         if not job_id:
             continue
-        key = job_key(cfg, job_id)
-        data = r.hgetall(key) or {}
+        data = jobstore.get(cfg, job_id)
         state = data.get("state") or RestoreState.PENDING.value
         if state == RestoreState.PENDING.value:
-            r.hset(
-                key,
-                mapping={
-                    "state": RestoreState.CANCELLED.value,
-                    "updated_at": utc_now_iso(),
-                    "error": "Cancelled by queue stop (pending drain)",
-                    "eta_sec": "",
-                    "speed_bps": "",
-                },
-            )
+            jobstore.update_fields(cfg, job_id, {**_DRAINED, "updated_at": utc_now_iso()})
             cancelled_ids.append(job_id)
 
-    # Sweep any PENDING hashes not on the list (orphans / races).
-    prefix = cfg["redis"]["job_key_prefix"]
-    suffix = cfg["redis"]["job_log_suffix"]
-    for key in r.scan_iter(f"{prefix}*", count=200):
-        if key.endswith(suffix):
+    # Sweep PENDING jobs not on the list (claimed but not started, or lost from the queue).
+    for data in jobstore.list_jobs(cfg, states=[RestoreState.PENDING.value]):
+        job_id = str(data.get("job_id") or "")
+        if not job_id:
             continue
-        data = r.hgetall(key) or {}
-        if (data.get("state") or "") != RestoreState.PENDING.value:
-            continue
-        job_id = data.get("job_id") or key[len(prefix) :]
-        r.hset(
-            key,
-            mapping={
-                "state": RestoreState.CANCELLED.value,
-                "updated_at": utc_now_iso(),
-                "error": "Cancelled by queue stop (pending drain)",
-                "eta_sec": "",
-                "speed_bps": "",
-            },
-        )
+        jobstore.update_fields(cfg, job_id, {**_DRAINED, "updated_at": utc_now_iso()})
         if job_id not in cancelled_ids:
-            cancelled_ids.append(str(job_id))
+            cancelled_ids.append(job_id)
 
     return {"cancelled": len(cancelled_ids), "cancelled_job_ids": cancelled_ids}

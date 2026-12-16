@@ -516,7 +516,7 @@ def test_resolve_group_rows_exclusions() -> None:
 
 
 def test_advance_plan_run_enqueues_second_group() -> None:
-    from app.jobs import job_key
+    from app import jobstore
     from app.states import PlanRunStatus, RestoreState
 
     r = FakeRedis()
@@ -555,23 +555,20 @@ def test_advance_plan_run_enqueues_second_group() -> None:
         "error": "",
     }
     plans.save_plan_run(r, cfg, run)
-    r.hset(
-        job_key(cfg, "job-a"),
-        mapping={"job_id": "job-a", "state": RestoreState.COMPLETED.value},
-    )
+    jobstore.create(cfg, "job-a", {"job_id": "job-a", "state": RestoreState.COMPLETED.value})
 
     enqueued: list[Any] = []
 
     def fake_enqueue(r_, cfg_, rows, **kwargs):
         enqueued.append(rows)
         jid = "job-b"
-        r_.hset(job_key(cfg_, jid), mapping={"job_id": jid, "state": RestoreState.PENDING.value})
+        jobstore.create(cfg_, jid, {"job_id": jid, "state": RestoreState.PENDING.value})
         return {"enqueued": 1, "job_ids": [jid], "proxmox_vmids_assigned": [101]}
 
     # First tick: advance index to group 1
-    plans.advance_plan_runs(r, cfg, enqueue_fn=fake_enqueue, job_key_fn=job_key)
+    plans.advance_plan_runs(r, cfg, enqueue_fn=fake_enqueue)
     # Second tick: enqueue group 1
-    plans.advance_plan_runs(r, cfg, enqueue_fn=fake_enqueue, job_key_fn=job_key)
+    plans.advance_plan_runs(r, cfg, enqueue_fn=fake_enqueue)
 
     assert len(enqueued) == 1
     updated = plans.get_plan_run(r, cfg, run_id)

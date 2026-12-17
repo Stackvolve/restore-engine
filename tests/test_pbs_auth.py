@@ -44,7 +44,7 @@ def test_token_auth_preferred_over_password() -> None:
     _authenticated_get(client, src, "/version")
     client.get.assert_called_once()
     kwargs = client.get.call_args.kwargs
-    assert kwargs["headers"]["Authorization"].startswith("PBSAPIToken=")
+    assert kwargs["headers"]["Authorization"] == "PBSAPIToken=root@pam!tok:sec"
     client.post.assert_not_called()
 
 

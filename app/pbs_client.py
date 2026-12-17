@@ -40,7 +40,9 @@ def _has_password(source: Source) -> bool:
 def _token_headers(source: Source) -> dict[str, str]:
     token_id = (source.api_token_id or "").strip()
     token_secret = (source.api_token_secret or "").strip()
-    return {"Authorization": f"PBSAPIToken={token_id}={token_secret}"}
+    # PBS expects ``PBSAPIToken=<user@realm!name>:<secret>`` (colon). PVE's
+    # header uses ``=`` there; PBS rejects that with 401.
+    return {"Authorization": f"PBSAPIToken={token_id}:{token_secret}"}
 
 
 def _fetch_ticket(client: httpx.Client, source: Source) -> tuple[dict[str, str], dict[str, str]]:

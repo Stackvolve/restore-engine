@@ -119,7 +119,7 @@ Pick the database when you deploy:
 
 The api and the worker apply schema migrations when they start. If the database cannot be reached or migrated, they exit and Compose restarts them.
 
-**Upgrading from 0.4.x.** Follow **[docs/UPGRADING.md](docs/UPGRADING.md)** (backups, the new volume, what happens to running jobs, going back). On the first start, the api (or the worker) copies those records from Redis into the database, once per kind; the Redis keys are left in place. If Redis is unreachable then, the copy is retried at the next start. To run it by hand: `docker compose exec api python -m app.db import-redis`. `python -m app.db status` shows the database, its schema revision and what was imported.
+**Upgrading from 0.4.x.** Follow **[docs/UPGRADING.md](docs/UPGRADING.md)** (backups, the new volume, what happens to running jobs, going back). On the first start, the api (or the worker) copies those records from Redis into the database, once per kind; the Redis keys are left in place, and Redis records what was imported, so a new empty database later (for example a move to Postgres) does not get them again (`import-redis --force` copies them anyway). If Redis is unreachable then, the copy is retried at the next start. To run it by hand: `docker compose exec api python -m app.db import-redis`. `python -m app.db status` shows the database, its schema revision and what was imported.
 
 Jobs still running when you stop 0.4.x for the upgrade are handled as interrupted jobs (see **Worker restarts** below) when the new worker starts.
 

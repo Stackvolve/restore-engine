@@ -15,7 +15,8 @@ Redis keeps only the work queue and short-lived coordination keys. Records
 Command line (run where config.yaml is, or set RESTORE_ENGINE_CONFIG)::
 
     python -m app.db upgrade         apply migrations
-    python -m app.db import-redis    copy records from Redis (each kind once)
+    python -m app.db import-redis    copy records from Redis (each kind once;
+                                     --force also into a second database)
     python -m app.db status          database URL (password hidden), revision, imports
 """
 
@@ -279,6 +280,19 @@ def prepare(cfg: dict[str, Any], redis_client: Any | None) -> None:
             return
     for kind, count in done.items():
         print(f"restore-engine: imported {count} {kind} record(s) from Redis", file=sys.stderr, flush=True)
+    try:
+        skipped = redis_import.skipped_kinds(redis_client, cfg)
+    except Exception:
+        skipped = {}
+    if skipped:
+        where = sorted({str(d.get("database") or "another database") for d in skipped.values()})
+        print(
+            f"restore-engine: not importing {', '.join(sorted(skipped))} from Redis again: "
+            f"already imported into {', '.join(where)}. To copy them into this database anyway: "
+            "python -m app.db import-redis --force",
+            file=sys.stderr,
+            flush=True,
+        )
 
 
 def _main(argv: list[str]) -> int:
@@ -286,8 +300,9 @@ def _main(argv: list[str]) -> int:
 
     from app import redis_import
 
-    usage = "usage: python -m app.db {upgrade|import-redis|status}"
-    if len(argv) != 1 or argv[0] not in {"upgrade", "import-redis", "status"}:
+    usage = "usage: python -m app.db {upgrade|import-redis [--force]|status}"
+    force = argv[1:] == ["--force"] and argv[:1] == ["import-redis"]
+    if not (len(argv) == 1 or force) or argv[0] not in {"upgrade", "import-redis", "status"}:
         print(usage)
         return 2
     cfg_path = Path(os.environ.get("RESTORE_ENGINE_CONFIG") or (ROOT / "config.yaml")).expanduser()
@@ -305,11 +320,17 @@ def _main(argv: list[str]) -> int:
         r = redis.from_url(cfg["redis"]["url"], decode_responses=True)
         upgrade(cfg)
         with _setup_lock(cfg):
-            done = redis_import.import_all(r, cfg)
-        if not done:
-            print("Nothing to import: every kind was imported before.")
+            done = redis_import.import_all(r, cfg, force=force)
         for kind, count in done.items():
             print(f"Imported {count} {kind} record(s)")
+        skipped = redis_import.skipped_kinds(r, cfg)
+        for kind, details in sorted(skipped.items()):
+            print(
+                f"Skipped {kind}: already imported into {details.get('database') or 'another database'} "
+                f"at {details.get('imported_at') or '?'}; use --force to copy it into this database"
+            )
+        if not done and not skipped:
+            print("Nothing to import: every kind was imported before.")
         return 0
     print(f"Database: {safe_url(database_url(cfg))}")
     print(f"Revision: {current_revision(cfg)}")

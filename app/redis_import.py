@@ -4,6 +4,12 @@ Each kind is copied in one transaction together with its row in
 ``redis_imports``, so a kind is either fully imported or not at all, and is
 never imported twice. The Redis keys are left in place.
 
+Redis also remembers what was imported (hash ``redis.import_marker_key``,
+default ``restore:redis-import``). A new, empty database (for example after
+moving from SQLite to Postgres) then does not get the old records a second
+time, which would also run jobs that were waiting back then. ``force``
+imports them anyway.
+
 Callers hold ``db._setup_lock`` so the API and workers never import at once.
 """
 
@@ -325,15 +331,50 @@ def imported(cfg: dict[str, Any]) -> dict[str, dict[str, Any]]:
         return {row.kind: dict(row._mapping) for row in conn.execute(select(redis_imports))}
 
 
-def import_all(r: Any, cfg: dict[str, Any]) -> dict[str, int]:
-    """Import every kind not imported before. Returns {kind: records} for this run."""
+def marker_key(cfg: dict[str, Any]) -> str:
+    return str((cfg.get("redis") or {}).get("import_marker_key") or "restore:redis-import")
+
+
+def imported_elsewhere(r: Any, cfg: dict[str, Any]) -> dict[str, dict[str, Any]]:
+    """Kinds Redis says were imported before, into any database: {kind: details}."""
+    out: dict[str, dict[str, Any]] = {}
+    for kind, raw in (r.hgetall(marker_key(cfg)) or {}).items():
+        details = _loads(raw)
+        out[str(kind)] = details if details is not None else {}
+    return out
+
+
+def _mark(r: Any, cfg: dict[str, Any], kind: str, imported_at: str, count: int) -> None:
+    details = {"database": db.safe_url(db.database_url(cfg)), "imported_at": imported_at, "count": count}
+    r.hset(marker_key(cfg), kind, json.dumps(details))
+
+
+def import_all(r: Any, cfg: dict[str, Any], *, force: bool = False) -> dict[str, int]:
+    """Import every kind not imported before. Returns {kind: records} for this run.
+
+    A kind that Redis marks as imported into another database is skipped
+    (see ``skipped_kinds``) unless ``force`` is set.
+    """
     done = imported(cfg)
+    marked = imported_elsewhere(r, cfg)
+    # Databases imported before the marker existed: record what they hold.
+    for kind, row in done.items():
+        if kind not in marked:
+            _mark(r, cfg, kind, str(row.get("imported_at") or ""), int(row.get("count") or 0))
     result: dict[str, int] = {}
     for kind, importer in IMPORTERS.items():
-        if kind in done:
+        if kind in done or (kind in marked and not force):
             continue
+        stamp = _now()
         with db.begin(cfg) as conn:
             count = importer(r, cfg, conn)
-            conn.execute(insert(redis_imports).values(kind=kind, imported_at=_now(), count=count))
+            conn.execute(insert(redis_imports).values(kind=kind, imported_at=stamp, count=count))
+        _mark(r, cfg, kind, stamp, count)
         result[kind] = count
     return result
+
+
+def skipped_kinds(r: Any, cfg: dict[str, Any]) -> dict[str, dict[str, Any]]:
+    """Kinds not in this database because Redis marks them imported elsewhere."""
+    done = imported(cfg)
+    return {kind: details for kind, details in imported_elsewhere(r, cfg).items() if kind not in done and kind in IMPORTERS}

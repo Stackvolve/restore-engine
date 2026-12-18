@@ -200,6 +200,7 @@ def render_run_report(*, plan: dict[str, Any] | None, run: dict[str, Any]) -> di
         f"- **Status:** {status}",
         f"- **Kind:** {'drill' if is_drill else 'recovery'}",
         f"- **Run ID:** `{run.get('id', '')}`",
+        f"- **Change:** `{_md_escape(str(run.get('change_ref') or ''))}`" if run.get("change_ref") else "- **Change:** —",
         f"- **Plan ID:** `{run.get('plan_id', '')}`",
         f"- **Location:** {_md_escape(str(run.get('location_name') or run.get('location_id') or ''))}",
         f"- **Nodes:** {_md_escape(', '.join(str(n) for n in (run.get('nodes') or ([run.get('node')] if run.get('node') else [])) if n))}",
@@ -269,6 +270,7 @@ def render_run_report(*, plan: dict[str, Any] | None, run: dict[str, Any]) -> di
         f"<p><strong>Status:</strong> {html.escape(status)}</p>"
         "<ul>"
         f"<li>Run ID: <code>{html.escape(str(run.get('id') or ''))}</code></li>"
+        f"<li>Change: <code>{html.escape(str(run.get('change_ref') or '—'))}</code></li>"
         f"<li>Kind: <code>{'drill' if is_drill else 'recovery'}</code></li>"
         f"<li>Plan ID: <code>{html.escape(str(run.get('plan_id') or ''))}</code></li>"
         f"<li>Location: {html.escape(str(run.get('location_name') or run.get('location_id') or ''))}</li>"

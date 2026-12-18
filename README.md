@@ -273,6 +273,8 @@ The signed-in UI user has the `admin` role. Each API route requires one permissi
 
 Send `Authorization: Bearer <token>` instead of a session cookie. Operator actions are recorded in the audit log (`GET /api/audit` and the **Audit** tab).
 
+To link restores to approved changes, send a change reference (`change_ref` or the `X-Change-Ref` header) with restore and plan-run requests. See [docs/CHANGE_CONTRACT.md](docs/CHANGE_CONTRACT.md).
+
 Use a dedicated operator token when driving restore-engine from **OpenClaw** or other agents (see **Agent skills / OpenClaw** below). Never put the token in chat logs or git.
 
 ## Agent skills / OpenClaw

@@ -52,6 +52,10 @@ class RedisSnapshot:
     def hgetall(self, key: str) -> dict[str, str]:
         return dict(self.hashes.get(key, {}))
 
+    def hset(self, key: str, field: str, value: str) -> int:
+        self.hashes.setdefault(key, {})[field] = value
+        return 1
+
     def ttl(self, key: str) -> int:
         return self.ttls.get(key, -1)
 
@@ -376,3 +380,52 @@ def test_sqlite_on_container_layer_warns_only_without_a_volume(monkeypatch: pyte
     mounts.add("/app")
     assert not db.sqlite_on_container_layer(url, in_container=True)
     assert not db.sqlite_on_container_layer("postgresql+psycopg://u@h/d", in_container=True)
+
+
+def _second_database(tmp_path: Any, monkeypatch: pytest.MonkeyPatch) -> str:
+    """Point the app at a new, empty SQLite database (as after moving stores)."""
+    url = f"sqlite:///{tmp_path / 'second.db'}"
+    db.dispose_all()
+    monkeypatch.setenv("RESTORE_ENGINE_DATABASE_URL", url)
+    db.upgrade({})
+    return url
+
+
+def test_new_database_does_not_import_redis_records_again(
+    tmp_path: Any, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    snap = _snapshot()
+    assert redis_import.import_all(snap, {})["audit"] == 2
+    first = db.safe_url(db.database_url({}))
+    marked = redis_import.imported_elsewhere(snap, {})
+    assert set(marked) == set(redis_import.IMPORTERS)
+    assert marked["audit"]["database"] == first and marked["audit"]["count"] == 2
+
+    _second_database(tmp_path, monkeypatch)
+    assert redis_import.import_all(snap, {}) == {}
+    assert audit.list_audit({}) == []
+    assert set(redis_import.skipped_kinds(snap, {})) == set(redis_import.IMPORTERS)
+
+    capsys.readouterr()
+    db.prepare({}, snap)
+    err = capsys.readouterr().err
+    assert "not importing" in err and "import-redis --force" in err and first in err
+
+    # --force copies them into this database too, once.
+    assert redis_import.import_all(snap, {}, force=True)["audit"] == 2
+    assert len(audit.list_audit({})) == 2
+    assert redis_import.skipped_kinds(snap, {}) == {}
+    assert redis_import.import_all(snap, {}, force=True) == {}
+
+
+def test_database_imported_before_the_marker_writes_it(
+    tmp_path: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """0.5/0.6 installs: the database knows what it imported; Redis learns it."""
+    assert redis_import.import_all(_snapshot(), {})["reports"] == 2
+    fresh = _snapshot()  # same Redis data, no marker yet
+    assert redis_import.import_all(fresh, {}) == {}
+    assert set(redis_import.imported_elsewhere(fresh, {})) == set(redis_import.IMPORTERS)
+
+    _second_database(tmp_path, monkeypatch)
+    assert redis_import.import_all(fresh, {}) == {}

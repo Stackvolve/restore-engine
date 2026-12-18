@@ -108,6 +108,7 @@ All optional; the defaults match 0.4.x behaviour where one existed.
 | `RESTORE_ENGINE_DATA_DIR` (env) or `database.data_dir` | `/app/data` in the image | Folder of the SQLite file. |
 | `worker.on_restart` | `resume` | `resume` or `fail`, for jobs interrupted by a worker restart. |
 | `worker.claim_lease_sec` | `90` | Seconds after a worker stops before its jobs count as interrupted. |
+| `redis.import_marker_key` | `restore:redis-import` | Redis hash that records which kinds were imported, into which database, and when (0.6.1+). |
 
 `redis.concurrency_slots_key` is no longer used.
 
@@ -116,9 +117,10 @@ All optional; the defaults match 0.4.x behaviour where one existed.
 - **The api or worker keeps restarting and logs a database error.** It could not reach or migrate the database. Check `RESTORE_ENGINE_DATABASE_URL`, and for bundled Postgres that you started with `--profile postgres`.
 - **`warning: import from Redis failed`.** Redis was unreachable at that start. Startup goes on; the import is retried at the next start, or run it now: `docker compose exec api python -m app.db import-redis`. Each kind is imported once, in one transaction, so a retry never duplicates records.
 - **The old Redis keys are still there.** That's expected: the import leaves them in place and 0.5.0 no longer reads them. Keep them, with your backup, until you're sure you won't go back to 0.4.x.
+- **`not importing … from Redis again: already imported into …`** (0.6.1+). You pointed the engine at a new, empty database, for example when moving from SQLite to Postgres. The 0.4.x records were already copied into the database named in the message, so they are not copied again: that would duplicate plans and audit entries and run jobs that were waiting at the upgrade. Move your records with a database copy instead. To copy the 0.4.x records into this database anyway: `docker compose exec api python -m app.db import-redis --force`.
 
 ### Going back to 0.4.x
 
 0.4.x reads only Redis. Its records there are as they were at the upgrade, so everything done in 0.5.0 (new jobs, plan runs, edits, audit entries) is missing in 0.4.x.
 
-To go back, stop the stack, restore your Redis backup and config, and start the 0.4.0 files and image (`RESTORE_ENGINE_IMAGE_TAG=0.4.0`). To upgrade again later, start from an empty database: each kind is imported only once, so records made in 0.4.x after going back would otherwise not be copied. With SQLite, remove the `restore-data` volume (after backing it up) before upgrading again.
+To go back, stop the stack, restore your Redis backup and config, and start the 0.4.0 files and image (`RESTORE_ENGINE_IMAGE_TAG=0.4.0`). To upgrade again later, start from an empty database: each kind is imported only once, so records made in 0.4.x after going back would otherwise not be copied. With SQLite, remove the `restore-data` volume (after backing it up) before upgrading again. If Redis still has the import marker (`restore:redis-import`, written by 0.6.1 and later; a Redis backup from before the first upgrade has none), the start logs `not importing … again`: then run `docker compose exec api python -m app.db import-redis --force`.

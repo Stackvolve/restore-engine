@@ -312,11 +312,13 @@ def test_concurrency_slots() -> None:
     assert jobstore.claim(CFG, "c", "w1", lease_sec=60, limit=2) == "claimed"
 
 
-def test_lapsed_claims_free_their_slots() -> None:
+def test_lapsed_claims_hold_their_slots_until_recovery() -> None:
     jobstore.create(CFG, "a", {"job_id": "a", "state": "RESTORING"})
     jobstore.create(CFG, "b", {"job_id": "b", "state": "PENDING"})
     assert jobstore.claim(CFG, "a", "dead-worker", lease_sec=-1) == "claimed"
-    assert active_slots(None, CFG) == 0
+    # The Proxmox task of "a" may still run: its slot stays taken until recovery.
+    assert active_slots(None, CFG) == 1
+    assert jobstore.claim(CFG, "b", "w2", lease_sec=60, limit=1) == "full"
     assert jobstore.expired_claims(CFG) == ["a"]
     # Another worker may take a job whose claim lapsed, not one that is live.
     assert jobstore.claim(CFG, "a", "w2", lease_sec=60) == "claimed"

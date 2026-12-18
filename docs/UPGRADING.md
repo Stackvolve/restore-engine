@@ -1,5 +1,17 @@
 # Upgrading restore-engine
 
+## 0.6.0 to 0.6.1
+
+0.6.1 fixes what a lab smoke test of 0.6.0 found. There is no database migration and no new required setting: replace the files and the image, and set `RESTORE_ENGINE_IMAGE_TAG` to `0.6.1` (or remove it) if you pinned it in `.env`.
+
+- **PBS API tokens work.** 0.6.0 sent the token header in a form PBS rejects (HTTP 401), so only user and password sign-in worked. If you switched to a password for that reason, you can go back to a token.
+- **A job never runs twice.** When a worker's claim on a job lapsed while it still ran the job (the host slept or its clock jumped), restart recovery started the job a second time. The worker now only renews such claims.
+- **The restore limit holds after a worker restart.** A crashed worker's job keeps its slot until restart recovery handles it, so `worker.max_concurrent_restores` is not exceeded while its Proxmox task still runs.
+- **A finished job keeps its outcome.** A late update can no longer change COMPLETED, FAILED or CANCELLED to another state.
+- **A lost connection to Proxmox no longer fails a running restore.** The worker keeps following the Proxmox task for up to 5 minutes of connection errors.
+- **The 0.4.x import runs once per install.** Pointing the engine at a new, empty database (for example a move from SQLite to Postgres) no longer imports the old 0.4.x records from Redis again, which also re-ran jobs that were waiting at the upgrade. See the troubleshooting entry below; `python -m app.db import-redis --force` copies them anyway. Redis gets a new hash, `restore:redis-import`, at the first start.
+- A restore that fails on USB passthrough now explains that Proxmox needs root (or mapped devices), as it already did for PCI passthrough.
+
 ## 0.5.x to 0.6.0
 
 0.6.0 adds per-route permissions and an extension seam for add-ons. There is no database migration and no new required setting: replace the files and the image as for any release, and set `RESTORE_ENGINE_IMAGE_TAG` to `0.6.0` (or remove it) if you pinned it in `.env`. Signed-in UI sessions stay signed in.

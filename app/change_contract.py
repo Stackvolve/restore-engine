@@ -8,6 +8,9 @@ Contract version 1 features, in the order they were added:
 
 - ``change_ref``: the ticket or pull request that authorised a start, stored
   on every job and plan run it creates.
+- ``idempotency_key``: a retried start with the same ``Idempotency-Key``
+  returns the first result (app/idempotency.py).
+- ``dry_run``: check a start and see what it would do, without starting.
 """
 
 from __future__ import annotations
@@ -33,7 +36,7 @@ def contract_info(cfg: dict[str, Any] | None = None) -> dict[str, Any]:
     ``features`` only grows within one contract version, so callers check for
     the feature they need rather than for a restore-engine version.
     """
-    return {"version": CONTRACT_VERSION, "features": ["change_ref"]}
+    return {"version": CONTRACT_VERSION, "features": ["change_ref", "idempotency_key", "dry_run"]}
 
 
 def _bad_change_ref(message: str) -> HTTPException:

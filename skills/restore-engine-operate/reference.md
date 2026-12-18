@@ -34,6 +34,12 @@ Settings/credentials (session UI; usually not Bearer-operated): `/api/ui/credent
 
 ## Write (operator token)
 
+The three starts (`restore-selected`, `restore-tag-group`, `plans/{id}/run`) take the change contract fields ([docs/CHANGE_CONTRACT.md](../../docs/CHANGE_CONTRACT.md)):
+
+- `change_ref` or header `X-Change-Ref`: the approved change.
+- `request_id` or header `Idempotency-Key`: a retry with the same key returns the first result (`idempotent_replay: true`) instead of restoring again.
+- `dry_run: true` or `?dry_run=true`: runs every check and returns the targets a real start would use; nothing is created.
+
 | Method | Path | Body highlights |
 | --- | --- | --- |
 | POST | `/api/jobs/restore-selected` | `backup_ids`, nodes, storage, `proxmox_vmid_start`, `pve_cluster_id`, flags, `add_to_ha` |
@@ -42,7 +48,7 @@ Settings/credentials (session UI; usually not Bearer-operated): `/api/ui/credent
 | POST | `/api/backups/estimate-size` | `backup_ids` (max 20) |
 | POST | `/api/plans/{id}/check` | `at_or_before?` |
 | POST | `/api/plans/{id}/members` | preview members |
-| POST | `/api/plans/{id}/run` | drill / confirm_dr / overwrite / power flags |
+| POST | `/api/plans/{id}/run` | drill / confirm_dr / overwrite / power flags (also takes the change contract fields below) |
 | POST | `/api/plans/{id}/assure` | assurance run |
 | POST | `/api/plan-runs/{id}/cancel` | stop advancing |
 | POST | `/api/plan-runs/{id}/teardown` | reclaim drill guests for that run |

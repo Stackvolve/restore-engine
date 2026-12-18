@@ -143,6 +143,7 @@ def enqueue_restores(
     ha_group: str = "",
     pve_cluster_id: str = "",
     change_ref: str = "",
+    dry_run: bool = False,
 ) -> dict[str, Any]:
     """Allocate target VMIDs and enqueue one restore job per row.
 
@@ -164,6 +165,10 @@ def enqueue_restores(
     ``target_storage`` as fallback — so node-local ZFS mirrors can differ per host.
 
     Raises RuntimeError on Proxmox list / VMID allocation / DR conflicts.
+
+    ``dry_run`` runs the same checks and assignment (it still asks Proxmox which
+    VMIDs are in use) but destroys, stores and queues nothing; the result lists
+    the targets a real enqueue would use.
 
     When ``worker.enqueue_largest_first`` is true (default), ``rows`` are sorted
     largest-first before VMID/node assignment so big VMs claim concurrency slots
@@ -222,6 +227,34 @@ def enqueue_restores(
 
     proxmox = connect_proxmox(cfg, cluster_id=resolved_cluster_id)
 
+    locked_kwargs: dict[str, Any] = dict(
+        proxmox=proxmox,
+        resolved_cluster_id=resolved_cluster_id,
+        candidates=candidates,
+        by_node=by_node,
+        default_storage=default_storage,
+        vmid_start=vmid_start,
+        live_restore=live_restore,
+        bwlimit=bwlimit,
+        mode=mode,
+        plan_run_id=plan_run_id,
+        batch_id=batch_id,
+        plan_group_index=plan_group_index,
+        do_power_on=do_power_on,
+        qga_sec=qga_sec,
+        network_mode=network_mode,
+        lab_bridge=lab_bridge,
+        overwrite=overwrite,
+        http_check_url=http_check_url,
+        add_to_ha=add_to_ha,
+        ha_group=ha_group,
+        change_ref=change_ref,
+    )
+    if dry_run:
+        # Reads only, so no allocation lock: a real start may still pick
+        # other VMIDs if something else takes these first.
+        return _enqueue_restores_locked(r, cfg, rows, dry_run=True, **locked_kwargs)
+
     locked = False
     waited = 0.0
     while waited <= 15.0:
@@ -236,32 +269,7 @@ def enqueue_restores(
         )
 
     try:
-        return _enqueue_restores_locked(
-            r,
-            cfg,
-            rows,
-            proxmox=proxmox,
-            resolved_cluster_id=resolved_cluster_id,
-            candidates=candidates,
-            by_node=by_node,
-            default_storage=default_storage,
-            vmid_start=vmid_start,
-            live_restore=live_restore,
-            bwlimit=bwlimit,
-            mode=mode,
-            plan_run_id=plan_run_id,
-            batch_id=batch_id,
-            plan_group_index=plan_group_index,
-            do_power_on=do_power_on,
-            qga_sec=qga_sec,
-            network_mode=network_mode,
-            lab_bridge=lab_bridge,
-            overwrite=overwrite,
-            http_check_url=http_check_url,
-            add_to_ha=add_to_ha,
-            ha_group=ha_group,
-            change_ref=change_ref,
-        )
+        return _enqueue_restores_locked(r, cfg, rows, **locked_kwargs)
     finally:
         _release_vmid_alloc_lock(r, cfg, resolved_cluster_id)
 
@@ -292,6 +300,7 @@ def _enqueue_restores_locked(
     add_to_ha: bool,
     ha_group: str,
     change_ref: str = "",
+    dry_run: bool = False,
 ) -> dict[str, Any]:
     try:
         in_use = set(qemu_vmids_in_use_cluster(proxmox))
@@ -339,6 +348,7 @@ def _enqueue_restores_locked(
         for n in node_for_row
     ]
 
+    would_replace: list[int] = []
     if mode == "dr" and overwrite:
         for vmid in allocated_ids:
             if int(vmid) not in in_use:
@@ -363,6 +373,9 @@ def _enqueue_restores_locked(
                     "restore-engine. Foreign VMs are never deleted by this tool — remove it "
                     "manually in Proxmox (or leave the slot empty), then retry."
                 )
+            would_replace.append(int(vmid))
+            if dry_run:
+                continue
             try:
                 destroy_owned_qemu_vm(proxmox, node, int(vmid))
             except Exception as exc:
@@ -371,6 +384,37 @@ def _enqueue_restores_locked(
     net_mode = (network_mode or "none").strip().lower() or "none"
     if net_mode not in {"none", "unlink", "remap"}:
         net_mode = "none"
+
+    if dry_run:
+        return {
+            "enqueued": 0,
+            "would_enqueue": len(rows),
+            "job_ids": [],
+            "targets": [
+                {
+                    "backup_id": row["backup_id"],
+                    "vm_name": row.get("name", ""),
+                    "source_vmid": row.get("vmid"),
+                    "proxmox_vmid": target_vmid,
+                    "proxmox_node": target_node,
+                    "proxmox_storage": target_store,
+                }
+                for row, target_vmid, target_node, target_store in zip(
+                    rows, allocated_ids, node_for_row, storage_for_row, strict=True
+                )
+            ],
+            "would_replace_vmids": would_replace,
+            "proxmox_vmids_assigned": allocated_ids,
+            "proxmox_nodes_assigned": node_for_row,
+            "proxmox_storages_assigned": storage_for_row,
+            "load_balance_nodes": candidates,
+            "storage_by_node": by_node or {n: default_storage for n in candidates if default_storage},
+            "restore_mode": mode,
+            "power_on": do_power_on,
+            "qga_wait_sec": qga_sec,
+            "network_mode": net_mode,
+            "pve_cluster_id": resolved_cluster_id,
+        }
 
     job_ids: list[str] = []
     for row, target_vmid, target_node, target_store in zip(

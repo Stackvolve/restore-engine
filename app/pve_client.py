@@ -7,6 +7,8 @@ import time
 from collections.abc import Callable
 from typing import Any
 
+import requests
+
 from app.client_errors import public_error_message
 from proxmoxer import ProxmoxAPI
 
@@ -1119,6 +1121,11 @@ def pve_exitstatus_is_success(exitstatus: str | None) -> bool:
     return False
 
 
+# How long task polling rides out lost connections (a Proxmox node restart,
+# a dropped keep-alive after the host slept) before the job fails.
+TASK_POLL_CONNECTION_GRACE_SEC = 300.0
+
+
 def wait_for_task(
     proxmox: ProxmoxAPI,
     node: str,
@@ -1139,6 +1146,9 @@ def wait_for_task(
 
     Warning-only exit statuses (``WARNINGS: N``) are treated as success; only
     real task errors raise ``RuntimeError``.
+
+    A lost connection does not fail the wait: the task keeps running in
+    Proxmox, so polling retries for ``TASK_POLL_CONNECTION_GRACE_SEC``.
     """
     try:
         timeout = float(timeout_sec)
@@ -1146,15 +1156,26 @@ def wait_for_task(
         timeout = 0.0
     deadline = None if timeout <= 0 else time.time() + timeout
     log_offset = 0
+    unreachable_since: float | None = None
     while deadline is None or time.time() < deadline:
         if should_cancel is not None and should_cancel():
             stop_task(proxmox, node, upid)
             raise TaskCancelled(f"PVE task {upid} cancelled by operator")
-        status: Any = proxmox.nodes(node).tasks(upid).status.get()
-        if not isinstance(status, dict):
+        try:
+            status: Any = proxmox.nodes(node).tasks(upid).status.get()
+            if not isinstance(status, dict):
+                time.sleep(poll_interval_sec)
+                continue
+            new_lines, log_offset = fetch_task_log(proxmox, node, upid, start=log_offset, limit=80)
+        except (requests.exceptions.ConnectionError, requests.exceptions.Timeout):
+            now = time.time()
+            if unreachable_since is None:
+                unreachable_since = now
+            if now - unreachable_since >= TASK_POLL_CONNECTION_GRACE_SEC:
+                raise
             time.sleep(poll_interval_sec)
             continue
-        new_lines, log_offset = fetch_task_log(proxmox, node, upid, start=log_offset, limit=80)
+        unreachable_since = None
         state = str(status.get("status") or "").lower()
         if on_tick is not None:
             try:
@@ -1178,6 +1199,12 @@ def _explain_pve_task_failure(exitstatus: str) -> str:
         msg += (
             " — this backup includes PCI passthrough; Proxmox requires root "
             "(or mapped PCI devices) to restore hostpci* config. Use root "
+            "credentials, or remove passthrough from the source before backup."
+        )
+    elif re.search(r"'usb\d+'", low) and "only root" in low:
+        msg += (
+            " — this backup includes USB passthrough; Proxmox requires root "
+            "(or mapped USB devices) to restore usb* config. Use root "
             "credentials, or remove passthrough from the source before backup."
         )
     return msg

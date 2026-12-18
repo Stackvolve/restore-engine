@@ -5,7 +5,9 @@ from __future__ import annotations
 from typing import Any
 
 import pytest
+import requests
 
+from app import pve_client
 from app.pve_client import pve_exitstatus_is_success, wait_for_task
 from app.worker import task_timeout_sec
 
@@ -19,15 +21,18 @@ class _FakeStatus:
 
 
 class _FakeTask:
-    def __init__(self, statuses: list[dict[str, Any]]) -> None:
-        self._statuses = list(statuses)
+    def __init__(self, statuses: list[Any]) -> None:
+        self._statuses: list[Any] = list(statuses)
         self.calls = 0
         self.status = _FakeStatus(self)
 
     def next_status(self) -> dict[str, Any]:
         idx = min(self.calls, len(self._statuses) - 1)
         self.calls += 1
-        return self._statuses[idx]
+        item = self._statuses[idx]
+        if isinstance(item, BaseException):
+            raise item
+        return item
 
 
 class _FakeNodes:
@@ -136,3 +141,44 @@ def test_task_timeout_sec_defaults_unlimited() -> None:
     assert task_timeout_sec({"worker": {}}) == 0.0
     assert task_timeout_sec({"worker": {"task_timeout_sec": 7200}}) == 7200.0
     assert task_timeout_sec({"worker": {"task_timeout_sec": "bad"}}) == 0.0
+
+
+def test_wait_for_task_rides_out_a_lost_connection(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A dropped keep-alive (host slept) must not fail a restore that still runs."""
+    task = _FakeTask(
+        [
+            {"status": "running"},
+            requests.exceptions.ConnectionError("Remote end closed connection without response"),
+            requests.exceptions.SSLError("UNEXPECTED_EOF_WHILE_READING"),
+            {"status": "running"},
+            {"status": "stopped", "exitstatus": "OK"},
+        ]
+    )
+    monkeypatch.setattr("app.pve_client.fetch_task_log", lambda *a, **k: ([], 0))
+    monkeypatch.setattr("app.pve_client.time.sleep", lambda *_a, **_k: None)
+
+    status = wait_for_task(_FakeProxmox(task), "pve", "UPID:x", poll_interval_sec=0.01)  # type: ignore[arg-type]
+    assert status["exitstatus"] == "OK"
+    assert task.calls == 5
+
+
+def test_wait_for_task_fails_when_proxmox_stays_unreachable(monkeypatch: pytest.MonkeyPatch) -> None:
+    task = _FakeTask([requests.exceptions.ConnectionError("refused")])
+    clock = {"now": 1000.0}
+
+    def fake_sleep(sec: float) -> None:
+        clock["now"] += 60.0
+
+    monkeypatch.setattr("app.pve_client.time.sleep", fake_sleep)
+    monkeypatch.setattr("app.pve_client.time.time", lambda: clock["now"])
+
+    with pytest.raises(requests.exceptions.ConnectionError):
+        wait_for_task(_FakeProxmox(task), "pve", "UPID:x", poll_interval_sec=0.01)  # type: ignore[arg-type]
+    # Retried for the grace period (300 s at 60 s steps), then gave up.
+    assert task.calls == 6
+    assert pve_client.TASK_POLL_CONNECTION_GRACE_SEC == 300.0
+
+
+def test_usb_passthrough_failure_explains_root_requirement() -> None:
+    msg = pve_client._explain_pve_task_failure("only root can set 'usb1' config for real devices")
+    assert "USB passthrough" in msg

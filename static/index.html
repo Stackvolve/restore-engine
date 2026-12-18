@@ -5050,6 +5050,7 @@
         ["PVE UPID", job.pve_upid || "—"],
         ["Last PVE status", job.pve_status_text || "—"],
         ["Plan run", job.plan_run_id || "—"],
+        ["Change", job.change_ref || "—"],
         ["Plan group", job.plan_group_index !== "" && job.plan_group_index != null ? job.plan_group_index : "—"],
         ["Job ID", job.job_id],
       ];
@@ -7459,6 +7460,7 @@
           const rto = run.rto || (run.finished_at ? "" : "—");
           const kind = run.drill ? " · drill" : "";
           const td = run.teardown_status ? (" · tear " + run.teardown_status) : "";
+          const chg = run.change_ref ? (" · change " + run.change_ref) : "";
           const batchTag = formatBatchTag(run.batch_id || "");
           const dl = run.report_id
             ? (' <button type="button" class="secondary tiny btn-run-report" data-id="' + escapeHtml(run.report_id) + '">Report</button>')
@@ -7469,7 +7471,7 @@
           tr.innerHTML =
             "<td>" + escapeHtml(run.plan_name || run.plan_id) + "</td>" +
             "<td><code>" + escapeHtml(batchTag || "—") + "</code></td>" +
-            "<td>" + escapeHtml(run.status) + kind + td + (rto && run.finished_at ? (" · RTO " + escapeHtml(String(rto))) : "") + "</td>" +
+            "<td>" + escapeHtml(run.status + kind + td + chg) + (rto && run.finished_at ? (" · RTO " + escapeHtml(String(rto))) : "") + "</td>" +
             "<td>" + escapeHtml((run.completed_jobs || 0) + "/" + (run.job_count || 0)) + "</td>" +
             "<td>" + escapeHtml((run.started_at || "").slice(0, 19)) + "</td>" +
             "<td>" + escapeHtml((run.finished_at || "").slice(0, 19)) + "</td>" +
@@ -7490,6 +7492,7 @@
               document.getElementById("plan-run-detail").textContent =
                 (lines.length ? lines.join(" · ") : "No jobs yet") +
                 (batchTag ? " · batch " + batchTag : "") +
+                (run.change_ref ? " · change " + run.change_ref : "") +
                 (targets ? " · VMs " + targets : "") +
                 (run.rto ? " · RTO " + run.rto : "") +
                 (run.teardown_status ? " · teardown " + run.teardown_status : "") +

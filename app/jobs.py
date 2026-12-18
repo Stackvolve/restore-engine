@@ -142,6 +142,7 @@ def enqueue_restores(
     add_to_ha: bool = False,
     ha_group: str = "",
     pve_cluster_id: str = "",
+    change_ref: str = "",
 ) -> dict[str, Any]:
     """Allocate target VMIDs and enqueue one restore job per row.
 
@@ -259,6 +260,7 @@ def enqueue_restores(
             http_check_url=http_check_url,
             add_to_ha=add_to_ha,
             ha_group=ha_group,
+            change_ref=change_ref,
         )
     finally:
         _release_vmid_alloc_lock(r, cfg, resolved_cluster_id)
@@ -289,6 +291,7 @@ def _enqueue_restores_locked(
     http_check_url: str,
     add_to_ha: bool,
     ha_group: str,
+    change_ref: str = "",
 ) -> dict[str, Any]:
     try:
         in_use = set(qemu_vmids_in_use_cluster(proxmox))
@@ -418,6 +421,7 @@ def _enqueue_restores_locked(
             "batch_id": batch_id or "",
             "plan_group_index": "" if plan_group_index is None else str(plan_group_index),
             "pve_cluster_id": resolved_cluster_id,
+            "change_ref": change_ref or "",
         }
         # Store first, then queue: a worker never pops an id it cannot read.
         jobstore.create(cfg, job_id, mapping)

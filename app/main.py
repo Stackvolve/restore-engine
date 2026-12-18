@@ -34,6 +34,7 @@ from app.auth import (
     VIEW,
     requires,
 )
+from app.change_contract import change_ref_from, contract_info
 from app.client_errors import public_error_message
 from app.login_security import is_password_hash
 from app import extensions as extensions_module
@@ -295,6 +296,7 @@ def _enqueue_restores(
     add_to_ha: bool = False,
     ha_group: str = "",
     pve_cluster_id: str = "",
+    change_ref: str = "",
 ) -> dict[str, Any]:
     """API wrapper around jobs.enqueue_restores (maps errors to HTTP)."""
     try:
@@ -322,6 +324,7 @@ def _enqueue_restores(
             add_to_ha=add_to_ha,
             ha_group=ha_group,
             pve_cluster_id=pve_cluster_id,
+            change_ref=change_ref,
         )
     except RuntimeError as exc:
         msg = str(exc)
@@ -405,6 +408,8 @@ def _assert_power_on_isolation(
 
 class RestoreSelectedRequest(BaseModel):
     backup_ids: list[str] = Field(min_length=1)
+    # Change contract: the change that authorised this start (X-Change-Ref wins).
+    change_ref: str | None = None
     proxmox_node: str | None = None
     proxmox_nodes: list[str] = Field(default_factory=list)
     proxmox_storage: str | None = None
@@ -466,6 +471,7 @@ class JobRecord(BaseModel):
     archive: str = ""
     plan_run_id: str = ""
     plan_group_index: str = ""
+    change_ref: str = ""
     backup_size_bytes: int = 0
     network_bytes_done: int = 0
     network_speed_bps: int = 0
@@ -567,6 +573,7 @@ def _require_storage_selection(
 
 @api.post("/jobs/restore-selected", dependencies=[Depends(requires(RESTORE_RUN))])
 def restore_selected(request: Request, body: RestoreSelectedRequest) -> dict[str, Any]:
+    change_ref = change_ref_from(request, body.change_ref)
     cfg = load_config()
     r = redis_client()
     px = cfg.get("proxmox") or {}
@@ -635,18 +642,27 @@ def restore_selected(request: Request, body: RestoreSelectedRequest) -> dict[str
         http_check_url=body.http_check_url,
         add_to_ha=body.add_to_ha,
         ha_group=body.ha_group,
+        change_ref=change_ref,
     )
+    result["change_ref"] = change_ref
     _audit_action(
         request,
         "restore.enqueue",
-        {
-            "enqueued": result.get("enqueued"),
-            "mode": body.restore_mode,
-            "overwrite": body.overwrite,
-            "add_to_ha": body.add_to_ha,
-        },
+        _with_change_ref(
+            {
+                "enqueued": result.get("enqueued"),
+                "mode": body.restore_mode,
+                "overwrite": body.overwrite,
+                "add_to_ha": body.add_to_ha,
+            },
+            change_ref,
+        ),
     )
     return result
+
+
+def _with_change_ref(detail: dict[str, Any], change_ref: str) -> dict[str, Any]:
+    return {**detail, "change_ref": change_ref} if change_ref else detail
 
 
 def _audit_action(request: Request, action: str, detail: dict[str, Any] | None = None) -> None:
@@ -750,6 +766,7 @@ def infra_monitoring_config() -> dict[str, Any]:
 
 class RestoreTagGroupRequest(BaseModel):
     tag: str = Field(min_length=1)
+    change_ref: str | None = None
     at_or_before: str | None = None
     proxmox_node: str | None = None
     proxmox_nodes: list[str] = Field(default_factory=list)
@@ -781,7 +798,8 @@ def _latest_per_vmid(rows: list[dict[str, Any]], cutoff: str) -> list[dict[str, 
 
 
 @api.post("/jobs/restore-tag-group", dependencies=[Depends(requires(RESTORE_RUN))])
-def restore_tag_group(body: RestoreTagGroupRequest) -> dict[str, Any]:
+def restore_tag_group(request: Request, body: RestoreTagGroupRequest) -> dict[str, Any]:
+    change_ref = change_ref_from(request, body.change_ref)
     cfg = load_config()
     r = redis_client()
     px = cfg.get("proxmox") or {}
@@ -844,8 +862,23 @@ def restore_tag_group(body: RestoreTagGroupRequest) -> dict[str, Any]:
         lab_bridge=body.lab_bridge,
         overwrite=body.overwrite,
         http_check_url=body.http_check_url,
+        change_ref=change_ref,
     )
     result["matched_vmids"] = [row["vmid"] for row in selected]
+    result["change_ref"] = change_ref
+    _audit_action(
+        request,
+        "restore.enqueue",
+        _with_change_ref(
+            {
+                "enqueued": result.get("enqueued"),
+                "tag": body.tag,
+                "mode": body.restore_mode,
+                "overwrite": body.overwrite,
+            },
+            change_ref,
+        ),
+    )
     return result
 
 
@@ -916,6 +949,7 @@ class PlanUpdate(BaseModel):
 
 
 class PlanRunRequest(BaseModel):
+    change_ref: str | None = None
     at_or_before: str | None = None
     location_id: str | None = None
     drill: bool = False
@@ -1219,6 +1253,7 @@ def api_preview_plan_members(plan_id: str, body: PlanMembersPreviewRequest) -> d
 
 @api.post("/plans/{plan_id}/run", dependencies=[Depends(requires(PLANS_RUN))])
 def api_run_plan(plan_id: str, request: Request, body: PlanRunRequest) -> dict[str, Any]:
+    change_ref = change_ref_from(request, body.change_ref)
     cfg = load_config()
     r = redis_client()
     plan = plans_module.get_plan(r, cfg, plan_id)
@@ -1290,6 +1325,7 @@ def api_run_plan(plan_id: str, request: Request, body: PlanRunRequest) -> dict[s
             power_on=bool(body.power_on),
             qga_wait_sec=int(body.qga_wait_sec or 0),
             overwrite=bool(body.overwrite),
+            change_ref=change_ref,
         )
     except ValueError as exc:
         raise _http_value_error(exc) from exc
@@ -1298,16 +1334,21 @@ def api_run_plan(plan_id: str, request: Request, body: PlanRunRequest) -> dict[s
     _audit_action(
         request,
         "plan.run",
-        {"plan_id": plan_id, "run_id": run.get("id"), "drill": drill, "overwrite": body.overwrite},
+        _with_change_ref(
+            {"plan_id": plan_id, "run_id": run.get("id"), "drill": drill, "overwrite": body.overwrite},
+            change_ref,
+        ),
     )
     return plans_module.aggregate_plan_run(r, cfg, run)
 
 
 @api.get("/plan-runs", dependencies=[Depends(requires(VIEW))])
-def api_list_plan_runs(plan_id: str | None = None, limit: int = 50) -> list[dict[str, Any]]:
+def api_list_plan_runs(
+    plan_id: str | None = None, limit: int = 50, change_ref: str | None = None
+) -> list[dict[str, Any]]:
     cfg = load_config()
     r = redis_client()
-    runs = plans_module.list_plan_runs(r, cfg, plan_id=plan_id, limit=limit)
+    runs = plans_module.list_plan_runs(r, cfg, plan_id=plan_id, limit=limit, change_ref=change_ref or None)
     return [plans_module.aggregate_plan_run(r, cfg, run) for run in runs]
 
 
@@ -1698,6 +1739,7 @@ def _hash_to_record(data: dict[str, str]) -> JobRecord:
         pve_upid=data.get("pve_upid", ""),
         archive=data.get("archive", ""),
         plan_run_id=data.get("plan_run_id", ""),
+        change_ref=data.get("change_ref", ""),
         plan_group_index=data.get("plan_group_index", ""),
         backup_size_bytes=safe_int(data.get("backup_size_bytes"), 0),
         network_bytes_done=safe_int(data.get("network_bytes_done"), 0),
@@ -1754,6 +1796,7 @@ def list_jobs(
     offset: int = 0,
     limit: int = 100,
     q: str | None = None,
+    change_ref: str | None = None,
 ) -> dict[str, Any]:
     from app.job_hygiene import collect_jobs, filter_jobs, paginate
 
@@ -1761,6 +1804,8 @@ def list_jobs(
     r = redis_client()
     all_jobs = collect_jobs(r, cfg, state=state, record_fn=_hash_to_record)
     all_jobs = filter_jobs(all_jobs, q)
+    if change_ref:
+        all_jobs = [j for j in all_jobs if getattr(j, "change_ref", "") == change_ref]
     page = paginate(all_jobs, offset=offset, limit=limit)
     # Serialize JobRecord models for JSON.
     page["items"] = [j.model_dump() if hasattr(j, "model_dump") else j for j in page["items"]]
@@ -2009,11 +2054,12 @@ def app_version() -> str:
 
 
 @app.get("/version")
-def version() -> dict[str, str]:
-    out = {
+def version() -> dict[str, Any]:
+    out: dict[str, Any] = {
         "name": "restore-engine",
         "version": app_version(),
         "edition": extensions_module.registry.edition,
+        "change_contract": contract_info(),
     }
     rev = (os.environ.get("RESTORE_ENGINE_GIT_REVISION") or "").strip()
     if rev:

@@ -1277,9 +1277,18 @@ def get_plan_run(r: redis.Redis, cfg: dict[str, Any], run_id: str) -> dict[str, 
     return docstore.get(cfg, plan_runs_table, run_id)
 
 
-def list_plan_runs(r: redis.Redis, cfg: dict[str, Any], *, plan_id: str | None = None, limit: int = 50) -> list[dict[str, Any]]:
+def list_plan_runs(
+    r: redis.Redis,
+    cfg: dict[str, Any],
+    *,
+    plan_id: str | None = None,
+    limit: int = 50,
+    change_ref: str | None = None,
+) -> list[dict[str, Any]]:
     where = [plan_runs_table.c.plan_id == plan_id] if plan_id else []
     runs = docstore.list_all(cfg, plan_runs_table, *where, order_by=plan_runs_table.c.id)
+    if change_ref:
+        runs = [run for run in runs if str(run.get("change_ref") or "") == change_ref]
     # Same order as before: newest start first, ties as listed.
     runs.sort(key=lambda run: run.get("started_at") or "", reverse=True)
     return runs[: max(1, limit)]
@@ -1410,6 +1419,7 @@ def start_plan_run(
     power_on: bool = False,
     qga_wait_sec: int = 0,
     overwrite: bool = False,
+    change_ref: str = "",
 ) -> dict[str, Any]:
     """Create a plan run and enqueue the first non-empty group.
 
@@ -1456,6 +1466,7 @@ def start_plan_run(
             power_on=power_on,
             qga_wait_sec=qga_wait_sec,
             overwrite=overwrite,
+            change_ref=change_ref,
         )
     finally:
         try:
@@ -1479,6 +1490,7 @@ def _start_plan_run_unlocked(
     power_on: bool = False,
     qga_wait_sec: int = 0,
     overwrite: bool = False,
+    change_ref: str = "",
 ) -> dict[str, Any]:
     run_id = str(uuid.uuid4())
     from app.pve_client import batch_id_from_plan_run_id
@@ -1562,6 +1574,7 @@ def _start_plan_run_unlocked(
         "job_ids_by_group": job_ids_by_group,
         "assigned_targets": [],
         "batch_id": batch_id,
+        "change_ref": change_ref or "",
         "teardown_status": "",
         "teardown_results": [],
         "current_group_index": 0,
@@ -1607,6 +1620,7 @@ def _start_plan_run_unlocked(
             add_to_ha=do_add_ha,
             ha_group=ha_group,
             pve_cluster_id=loc_cluster,
+            change_ref=change_ref or "",
         )
     except Exception as exc:
         # Avoid leaving a zombie active lock with zero jobs when enqueue fails.
@@ -1733,6 +1747,7 @@ def advance_plan_runs(
                 add_to_ha=bool(run.get("add_to_ha", False)),
                 ha_group=str(run.get("ha_group") or ""),
                 pve_cluster_id=str(run.get("pve_cluster_id") or ""),
+                change_ref=str(run.get("change_ref") or ""),
             )
             job_ids_by_group[idx] = list(result.get("job_ids") or [])
             run["job_ids_by_group"] = job_ids_by_group

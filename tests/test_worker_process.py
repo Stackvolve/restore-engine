@@ -247,6 +247,60 @@ def test_recovery_leaves_live_claims_alone() -> None:
     assert jobstore.get(CFG, "busy")["state"] == RestoreState.RESTORING.value
 
 
+def test_recovery_renews_a_lapsed_claim_this_worker_still_runs() -> None:
+    """Host sleep or a clock jump: the claim lapses while the job still runs here."""
+    r = FakeRedis()
+    _seed_job(
+        r,
+        "mine",
+        state=RestoreState.RESTORING.value,
+        pve_upid="UPID:pve:1",
+        phase=worker.PHASE_RESTORE_TASK,
+    )
+    assert jobstore.claim(CFG, "mine", "w-new", lease_sec=-1) == "claimed"
+    started: list[str] = []
+    cfg = {**CFG, "worker": {**(CFG.get("worker") or {}), "on_restart": "resume"}}
+
+    done = worker.recover_interrupted_jobs(
+        r,
+        cfg,
+        "w-new",
+        start_job=lambda job_id, resume=False: started.append(job_id),
+        is_running=lambda job_id: job_id == "mine",
+    )
+
+    assert done == {"requeued": 0, "resumed": 0, "failed": 0}
+    assert started == []
+    assert jobstore.expired_claims(CFG) == []
+    assert jobstore.get(CFG, "mine")["state"] == RestoreState.RESTORING.value
+
+
+def test_set_state_keeps_a_finished_outcome() -> None:
+    r = FakeRedis()
+    _seed_job(r, "done", state=RestoreState.RESTORING.value)
+    assert worker.set_state(r, CFG, "done", RestoreState.FAILED, error="PVE unreachable") is True
+
+    # A late thread must not turn FAILED into COMPLETED (or anything else).
+    assert worker.set_state(r, CFG, "done", RestoreState.COMPLETED, progress="100") is False
+    data = jobstore.get(CFG, "done")
+    assert data["state"] == RestoreState.FAILED.value
+    assert data["error"] == "PVE unreachable"
+    # The same state may be written again (for example a repeated cancel).
+    assert worker.set_state(r, CFG, "done", RestoreState.FAILED, error="PVE unreachable") is True
+
+
+def test_update_unless_finished_allows_active_changes() -> None:
+    r = FakeRedis()
+    _seed_job(r, "j")
+    assert jobstore.update_unless_finished(CFG, "j", {"state": RestoreState.RESTORING.value}) is True
+    assert jobstore.update_unless_finished(CFG, "j", {"progress": "40"}) is True
+    assert jobstore.update_unless_finished(CFG, "j", {"state": RestoreState.CANCELLED.value}) is True
+    assert jobstore.update_unless_finished(CFG, "j", {"state": RestoreState.RESTORING.value}) is False
+    # Fields without a state change are still written on a finished job.
+    assert jobstore.update_unless_finished(CFG, "j", {"note": "x"}) is True
+    assert jobstore.get(CFG, "j")["state"] == RestoreState.CANCELLED.value
+
+
 def test_recovery_requeues_pending_jobs_lost_from_the_queue() -> None:
     r = FakeRedis()
     queue = CFG["redis"]["queue_key"]

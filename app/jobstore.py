@@ -104,6 +104,25 @@ def update_fields(cfg: dict[str, Any], job_id: str, fields: dict[str, Any]) -> N
         _write_fields(conn, cfg, str(job_id), fields)
 
 
+def update_unless_finished(cfg: dict[str, Any], job_id: str, fields: dict[str, Any]) -> bool:
+    """Like ``update_fields``, but never moves a finished job to another state.
+
+    Returns False, writing nothing, when the job is already COMPLETED, FAILED or
+    CANCELLED and ``fields`` would give it a different state. A late thread (for
+    example one that lost its claim) then cannot overwrite the real outcome.
+    """
+    if not fields:
+        return True
+    new_state = fields.get("state")
+    with db.begin(cfg) as conn:
+        _lock_jobs(conn)
+        row = conn.execute(select(jobs.c.state).where(jobs.c.id == str(job_id))).first()
+        if row is not None and row.state in TERMINAL_STATES and new_state is not None and str(new_state) != row.state:
+            return False
+        _write_fields(conn, cfg, str(job_id), fields)
+    return True
+
+
 def _fields_of(conn: Any, ids: list[str]) -> dict[str, dict[str, str]]:
     out: dict[str, dict[str, str]] = {i: {} for i in ids}
     # Chunk to stay under parameter limits on large lists.
@@ -228,31 +247,40 @@ def read_log(cfg: dict[str, Any], job_id: str, *, limit: int = 200) -> list[str]
 # --- claims and slots ----------------------------------------------------------
 
 
-def _live_claim(now: str) -> Any:
-    return and_(jobs.c.worker_id.is_not(None), jobs.c.lease_until > now, jobs.c.state.in_(ACTIVE_STATES))
+def _held_slot() -> Any:
+    # A lapsed claim still holds its slot: its Proxmox task may be running,
+    # and restart recovery decides (resume, requeue or fail) before it frees.
+    return and_(jobs.c.worker_id.is_not(None), jobs.c.state.in_(ACTIVE_STATES))
+
+
+def _lock_jobs(conn: Any) -> None:
+    """Serialize claims and guarded state changes on the jobs table."""
+    if conn.dialect.name == "postgresql":
+        conn.execute(text("SELECT pg_advisory_xact_lock(727002)"))
+    else:
+        # pysqlite begins the transaction at the first write; this no-op
+        # write takes SQLite's write lock before anything is read.
+        conn.execute(text("UPDATE jobs SET worker_id = worker_id WHERE 1 = 0"))
 
 
 def busy_slots(cfg: dict[str, Any]) -> int:
-    """Unfinished jobs held by a live worker claim."""
+    """Unfinished jobs claimed by a worker, including claims that lapsed and
+    still wait for restart recovery."""
     with db.engine(cfg).connect() as conn:
-        return int(conn.execute(select(func.count()).select_from(jobs).where(_live_claim(now_iso()))).scalar_one())
+        return int(conn.execute(select(func.count()).select_from(jobs).where(_held_slot())).scalar_one())
 
 
 def claim(cfg: dict[str, Any], job_id: str, worker_id: str, *, lease_sec: float, limit: int | None = None) -> str:
     """Claim a job for this worker.
 
-    Returns ``claimed``; ``full`` when ``limit`` claims are already live;
+    Returns ``claimed``; ``full`` when ``limit`` slots are already held (lapsed
+    claims count until restart recovery handles them);
     ``gone`` when the job is missing, finished, or held by another live worker.
     """
     now = now_iso()
     with db.begin(cfg) as conn:
         # Serialize claims so two workers cannot both take the last slot.
-        if conn.dialect.name == "postgresql":
-            conn.execute(text("SELECT pg_advisory_xact_lock(727002)"))
-        else:
-            # pysqlite begins the transaction at the first write; this no-op
-            # write takes SQLite's write lock before the slot count is read.
-            conn.execute(text("UPDATE jobs SET worker_id = worker_id WHERE 1 = 0"))
+        _lock_jobs(conn)
         row = conn.execute(select(jobs.c.state, jobs.c.worker_id, jobs.c.lease_until).where(jobs.c.id == str(job_id))).first()
         if row is None or row.state not in ACTIVE_STATES:
             return "gone"
@@ -260,7 +288,7 @@ def claim(cfg: dict[str, Any], job_id: str, worker_id: str, *, lease_sec: float,
         if held:
             return "gone"
         if limit is not None and row.worker_id != worker_id:
-            busy = conn.execute(select(func.count()).select_from(jobs).where(_live_claim(now))).scalar_one()
+            busy = conn.execute(select(func.count()).select_from(jobs).where(_held_slot())).scalar_one()
             if int(busy) >= max(1, int(limit)):
                 return "full"
         conn.execute(

@@ -11,7 +11,7 @@ import time
 import uuid
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
 import redis
 import yaml
@@ -114,12 +114,17 @@ def note_pve_task_warnings(
         )
 
 
-def set_state(r: redis.Redis, cfg: dict[str, Any], job_id: str, state: RestoreState, **extra: str) -> None:
+def set_state(r: redis.Redis, cfg: dict[str, Any], job_id: str, state: RestoreState, **extra: str) -> bool:
+    """Set a job's state. Returns False when the job had already finished with
+    another state: its outcome is final and is left as it is."""
     mapping = {"state": state.value, "updated_at": utc_now_iso(), **extra}
     if state in {RestoreState.COMPLETED, RestoreState.FAILED, RestoreState.CANCELLED}:
         mapping.setdefault("finished_at", utc_now_iso())
     # A finished job starts its retention period (worker.job_ttl_sec) here.
-    jobstore.update_fields(cfg, job_id, mapping)
+    if jobstore.update_unless_finished(cfg, job_id, mapping):
+        return True
+    log.warning("Job %s already finished; not changing its state to %s", job_id, state.value)
+    return False
 
 
 def cancel_requested(r: redis.Redis, cfg: dict[str, Any], job_id: str) -> bool:
@@ -697,6 +702,7 @@ def recover_interrupted_jobs(
     worker_id: str,
     *,
     start_job: Any,
+    is_running: Callable[[str], bool] | None = None,
     pending_grace_sec: float = 60.0,
 ) -> dict[str, int]:
     """Handle jobs whose worker went away (its claim lapsed), and lost queue entries.
@@ -708,12 +714,20 @@ def recover_interrupted_jobs(
 
     PENDING jobs that no worker holds and that are missing from the queue (for
     example after Redis lost its data) are put back on the queue in both modes.
+
+    ``is_running(job_id)`` tells whether this worker process still runs the job.
+    Its claim can lapse while the job runs (the host slept or the clock jumped);
+    such a job is only renewed, never started a second time.
     """
     mode = on_restart_mode(cfg)
     lease = claim_lease_sec(cfg)
     queue_key = cfg["redis"]["queue_key"]
     done = {"requeued": 0, "resumed": 0, "failed": 0}
     for job_id in jobstore.expired_claims(cfg):
+        if is_running is not None and is_running(job_id):
+            jobstore.renew(cfg, worker_id, lease_sec=lease)
+            log.warning("Claim on job %s lapsed while this worker still runs it; renewed", job_id)
+            continue
         # Claiming first means only one worker acts on each interrupted job.
         if jobstore.claim(cfg, job_id, worker_id, lease_sec=lease) != "claimed":
             continue
@@ -796,6 +810,15 @@ def worker_loop() -> None:
                 log.exception("Failed to renew job claims")
             time.sleep(max(5.0, lease / 3))
 
+    # Jobs this process runs now. Recovery must not start them again when their
+    # claim lapses (host sleep or a clock jump), or two threads would run one job.
+    running: set[str] = set()
+    running_lock = threading.Lock()
+
+    def is_running(job_id: str) -> bool:
+        with running_lock:
+            return job_id in running
+
     def run_job(job_id: str, *, resume: bool = False) -> None:
         try:
             job_cfg = load_config()
@@ -806,7 +829,8 @@ def worker_loop() -> None:
             process_job(r, job_cfg, job_id, resume=resume)
         except Exception as exc:
             log.exception("Job %s failed", job_id)
-            set_state(r, job_cfg, job_id, RestoreState.FAILED, error=str(exc), progress="0")
+            if not set_state(r, job_cfg, job_id, RestoreState.FAILED, error=str(exc), progress="0"):
+                return
             append_log(r, job_cfg, job_id, "ERROR", "FAILED", str(exc))
             try:
                 from app import notifications as notifications_module
@@ -816,9 +840,16 @@ def worker_loop() -> None:
             except Exception:
                 pass
         finally:
+            with running_lock:
+                running.discard(job_id)
             jobstore.release(job_cfg, job_id, worker_id)
 
     def start_job(job_id: str, *, resume: bool = False) -> None:
+        with running_lock:
+            if job_id in running:
+                log.warning("Job %s is already running in this worker; not starting it again", job_id)
+                return
+            running.add(job_id)
         threading.Thread(target=run_job, args=(job_id,), kwargs={"resume": resume}, daemon=True).start()
 
     def _start_scheduled(plan: dict[str, Any], location: dict[str, Any]) -> dict[str, Any]:
@@ -917,7 +948,7 @@ def worker_loop() -> None:
         if now - last_recovery > 30:
             last_recovery = now
             try:
-                recover_interrupted_jobs(r, cfg, worker_id, start_job=start_job)
+                recover_interrupted_jobs(r, cfg, worker_id, start_job=start_job, is_running=is_running)
             except Exception:
                 log.exception("Restart recovery failed")
 

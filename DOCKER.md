@@ -129,14 +129,14 @@ Jobs still running when you stop 0.4.x for the upgrade are handled as interrupte
 
 Compose mounts a named volume **`redis-data`** on the bundled Redis service and enables AOF (`--appendonly yes`) so the queue survives container restarts.
 
-**Run one or more workers safely.** A worker *claims* a job in the database before it runs it and renews the claim while it is alive. A restore slot is a live claim on an unfinished job, so every worker replica shares the same `worker.max_concurrent_restores` cap, and a finished or crashed job frees its slot by itself. Prefer a single worker unless you intentionally scale out; the Compose worker healthcheck watches the Redis heartbeat key.
+**Run one or more workers safely.** A worker *claims* a job in the database before it runs it and renews the claim while it is alive. A restore slot is a claim on an unfinished job, so every worker replica shares the same `worker.max_concurrent_restores` cap. A finished job frees its slot at once; a crashed worker's job keeps its slot until restart recovery handles it, because its Proxmox task may still be running. Prefer a single worker unless you intentionally scale out; the Compose worker healthcheck watches the Redis heartbeat key.
 
 **Worker restarts.** A claim lapses `worker.claim_lease_sec` seconds (default 90) after its worker stops. At start and every 30 seconds, a worker looks for lapsed claims and handles each job by `worker.on_restart`:
 
 - `resume` (default): a job that had not started goes back on the queue; a job whose Proxmox restore task was already running is followed again to the end, then finishes its post-restore steps; anything else (stopped while submitting the restore, or during power-on, guest agent, HTTP check or HA steps) is marked failed with a message naming the VMID and node to check.
 - `fail`: every interrupted job is marked failed with that message.
 
-In both modes, waiting jobs that are missing from the Redis queue for more than a minute are put back on it.
+In both modes, waiting jobs that are missing from the Redis queue for more than a minute are put back on it. A claim can also lapse while its worker still runs the job, for example after the host slept or its clock jumped; that worker only renews the claim and never runs the job twice. A finished job keeps its outcome: a late update cannot change COMPLETED, FAILED or CANCELLED to another state.
 
 **Enqueue order.** By default (`worker.enqueue_largest_first: true`), each enqueue batch (UI restore-selected / tag-group, or one plan group) is sorted **largest-first** using `nonzero_bytes` when present else PBS `size_bytes`, so concurrency slots finish sooner. Plan **groups** remain sequential barriers. Set `enqueue_largest_first: false` for legacy call/VMID order. Normal-mode sequential VMIDs from `vmid_start` follow this size order within the batch.
 

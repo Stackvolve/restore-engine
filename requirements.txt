@@ -1,7 +1,7 @@
 # Exact pins: the image installs these versions and nothing else moves under it.
 # To upgrade, change a pin here, run scripts/ci-local.sh, and commit both together.
 fastapi==0.168.0
-uvicorn[standard]==0.56.0
+uvicorn[standard]==0.57.0
 itsdangerous==2.2.0
 redis==8.2.0
 PyYAML==6.0.4

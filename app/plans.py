@@ -1927,6 +1927,16 @@ def aggregate_plan_run(
     except Exception:
         out["rto_sec"] = None
         out["rto"] = "—"
+    run_id = str(run.get("id") or "")
+    if run_id:
+        try:
+            from app import callbacks as callbacks_module
+
+            cb = callbacks_module.status_for(cfg, "plan_run", [run_id]).get(run_id)
+            if cb:
+                out["callback"] = cb
+        except Exception:
+            pass
     return out
 
 

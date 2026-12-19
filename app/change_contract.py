@@ -11,6 +11,8 @@ Contract version 1 features, in the order they were added:
 - ``idempotency_key``: a retried start with the same ``Idempotency-Key``
   returns the first result (app/idempotency.py).
 - ``dry_run``: check a start and see what it would do, without starting.
+- ``completion_callback``: a signed POST when a job or plan run ends
+  (app/callbacks.py). Listed only when the operator has configured it.
 """
 
 from __future__ import annotations
@@ -36,7 +38,12 @@ def contract_info(cfg: dict[str, Any] | None = None) -> dict[str, Any]:
     ``features`` only grows within one contract version, so callers check for
     the feature they need rather than for a restore-engine version.
     """
-    return {"version": CONTRACT_VERSION, "features": ["change_ref", "idempotency_key", "dry_run"]}
+    features = ["change_ref", "idempotency_key", "dry_run"]
+    from app import callbacks
+
+    if callbacks.enabled(cfg):
+        features.append("completion_callback")
+    return {"version": CONTRACT_VERSION, "features": features}
 
 
 def _bad_change_ref(message: str) -> HTTPException:

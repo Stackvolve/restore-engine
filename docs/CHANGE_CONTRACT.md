@@ -129,3 +129,123 @@ stops before changing anything.
 - A dry run needs the same permission as the start, and is not written to
   the audit log.
 
+## Completion callback (`completion_callback`)
+
+A start can name a `callback_url`. When the work ends, restore-engine sends
+one signed `POST` to that URL, so the caller does not have to poll:
+
+| Start | Event | When |
+| --- | --- | --- |
+| `restore-selected`, `restore-tag-group` | `job.finished`, one per job | the job is `COMPLETED`, `FAILED` or `CANCELLED` |
+| `plans/{id}/run` | `plan_run.finished`, once for the run | the run is `COMPLETED`, `FAILED` or `CANCELLED` and its report is written |
+
+Jobs of a plan run do not call back one by one; the run's callback carries
+all of them.
+
+`completion_callback` appears in `GET /version` only when callbacks are
+turned on.
+
+### Turning it on (operator)
+
+In `config.yaml`:
+
+```yaml
+change_contract:
+  callbacks:
+    allowed_hosts: ["gw.example.com"]
+    secret: "<32+ characters>"
+    allow_http: false
+    verify_ssl: true
+```
+
+| Setting | Meaning |
+| --- | --- |
+| `allowed_hosts` | Hosts restore-engine may call, as a list or a comma-separated string. `gw.example.com` allows port 443 only; `gw.example.com:8443` allows that port; `*.example.com` allows any subdomain, but not `example.com` itself. |
+| `secret` | HMAC key, at least 32 characters. Share it with the receiver. `RESTORE_ENGINE_CALLBACK_SECRET` in the environment takes its place. Generate one with `python3 -c 'import secrets; print(secrets.token_hex(32))'`. |
+| `allow_http` | `false` by default. Set `true` only in a lab to allow `http://` URLs. |
+| `verify_ssl` | `true` by default. Checks the receiver's TLS certificate. |
+
+The allowlist stops a caller from using restore-engine to reach internal
+addresses. Name only the hosts that should receive callbacks. If the hosts
+are set but the secret is missing or short, callbacks stay off and the
+worker logs a warning.
+
+This is separate from `notifications.webhook`, which tells the operator
+about events; a completion callback answers the caller that started the
+work.
+
+### Asking for one (caller)
+
+- Send `callback_url` in the JSON body of a start.
+- The URL must use https, must not contain credentials or a fragment, and
+  its host must be on the allowlist. Otherwise the start returns **400**
+  with `errors.callback_url`, and nothing starts. The same 400 comes back
+  when callbacks are off.
+- A dry run checks the URL too, and returns `callback_host`.
+- The API never returns the URL itself, because it may carry a token. The
+  start response, `GET /api/jobs/{id}` and the plan run show
+  `callback: {"host": ..., "status": ...}`, where status is `waiting`,
+  `pending`, `delivered` or `failed`. The UI shows the same, the job log
+  records each attempt, and the audit entry records the host.
+- An idempotent retry does not change the callback of the first start.
+
+### The message
+
+```http
+POST /hooks/restore HTTP/1.1
+Content-Type: application/json
+User-Agent: Stackvolve-RestoreEngine/0.7.0
+X-RestoreEngine-Event: job.finished
+X-RestoreEngine-Delivery: 0b7f5c1e-6a0e-4c1d-9b0a-3f4b8f1f2a10
+X-RestoreEngine-Signature: t=1765540000,v1=5f2b...e91c
+
+{"attempt":1,"delivery_id":"0b7f5c1e-...","event":"job.finished","job":{"job_id":"...","state":"COMPLETED","change_ref":"CHG0012345","proxmox_vmid":3500,...},"sent_at":"2026-12-19T13:06:40Z"}
+```
+
+- `job.finished` carries `job`, the same object `GET /api/jobs/{id}`
+  returns.
+- `plan_run.finished` carries `plan_run`, the same object
+  `GET /api/plan-runs/{id}` returns (with every job's summary), and
+  `report_id`. Fetch the report with `GET /api/reports/{report_id}`; for a
+  drill it is the evidence for the change. If the report could not be
+  written, the callback goes out after a minute with an empty `report_id`.
+
+### Checking the signature (receiver)
+
+The signature is HMAC-SHA256, keyed with the secret, over the timestamp, a
+dot, and the raw body bytes. It is the same scheme GuestOS uses, under the
+`X-RestoreEngine-Signature` header:
+
+```python
+import hashlib, hmac, time
+
+def verify(headers, body: bytes, secret: str, tolerance=300) -> bool:
+    parts = dict(p.split('=', 1) for p in headers['X-RestoreEngine-Signature'].split(','))
+    if abs(time.time() - int(parts['t'])) > tolerance:
+        return False  # too old: possibly replayed
+    expected = hmac.new(secret.encode(), parts['t'].encode() + b'.' + body, hashlib.sha256).hexdigest()
+    return hmac.compare_digest(parts['v1'], expected)
+```
+
+Check the signature before you parse the body, and reject old timestamps.
+
+### Delivery
+
+- The worker delivers callbacks, in a thread of its own, every few seconds;
+  it keeps doing so while the queue is paused.
+- Any 2xx answer counts as delivered.
+- Network errors, 5xx, 408 and 429 are retried: up to 7 attempts in all,
+  after waits of 30 s, 1, 2, 4, 8 and 16 minutes.
+  `X-RestoreEngine-Delivery` stays the same across retries, so the receiver
+  can drop duplicates. `attempt` counts up.
+- Other answers, including redirects (3xx), are not retried.
+  restore-engine never follows a redirect.
+- The URL is checked against the allowlist again at send time, so removing
+  a host stops callbacks to it.
+- A job or run whose record is gone (purged) is marked `failed`.
+- Delivered and failed callbacks are kept for 30 days.
+
+Callbacks are a convenience, not a guarantee. A caller that must not miss a
+result should still poll `GET /api/jobs?change_ref=...` or
+`GET /api/plan-runs?change_ref=...` now and then.
+

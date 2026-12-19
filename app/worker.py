@@ -931,6 +931,10 @@ def worker_loop() -> None:
         on_restart_mode(boot_cfg),
     )
     threading.Thread(target=renew_claims, daemon=True).start()
+    # Change contract: signed completion callbacks, apart from job claims.
+    from app import callbacks as callbacks_module
+
+    threading.Thread(target=callbacks_module.delivery_loop, args=(load_config,), daemon=True).start()
     last_purge = 0.0
     last_recovery = 0.0
     while True:

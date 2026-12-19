@@ -39,6 +39,7 @@ The three starts (`restore-selected`, `restore-tag-group`, `plans/{id}/run`) tak
 - `change_ref` or header `X-Change-Ref`: the approved change.
 - `request_id` or header `Idempotency-Key`: a retry with the same key returns the first result (`idempotent_replay: true`) instead of restoring again.
 - `dry_run: true` or `?dry_run=true`: runs every check and returns the targets a real start would use; nothing is created.
+- `callback_url`: a signed POST when the job or plan run ends, if the operator turned callbacks on (`completion_callback` in `GET /version`).
 
 | Method | Path | Body highlights |
 | --- | --- | --- |

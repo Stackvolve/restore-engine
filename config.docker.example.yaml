@@ -94,3 +94,15 @@ notifications:
     check_failed: true
     plan_run_terminal: true
     job_failed: false
+# Change contract (docs/CHANGE_CONTRACT.md): settings for callers that start
+# restores on behalf of a change, such as the Stackvolve change gateway.
+change_contract:
+  idempotency_retain_days: 30
+  # Completion callbacks stay off until allowed_hosts and a secret
+  # (32+ characters) are both set. The secret can also come from
+  # RESTORE_ENGINE_CALLBACK_SECRET.
+  callbacks:
+    allowed_hosts: []        # e.g. ["gw.example.com", "*.example.com:8443"]
+    secret: ''
+    allow_http: false        # lab only
+    verify_ssl: true

@@ -130,3 +130,25 @@ idempotency_keys = Table(
     Column("created_at", String(40), nullable=False),
     Column("expires_at", String(40), nullable=False, index=True),
 )
+
+# Change contract: completion callbacks, one row per job or plan run that asked
+# for one. The URL lives only here (the API shows host and status), and the
+# table is the delivery queue: waiting -> pending -> sending -> delivered|failed.
+# The row id is the delivery id the receiver sees on every attempt.
+callbacks = Table(
+    "callbacks",
+    metadata,
+    Column("id", String(64), primary_key=True),
+    Column("kind", String(20), nullable=False),
+    Column("target_id", String(64), nullable=False),
+    Column("url", Text, nullable=False),
+    Column("status", String(20), nullable=False, index=True),
+    Column("attempts", Integer, nullable=False),
+    Column("next_attempt_at", String(40), nullable=True),
+    Column("lease_until", String(40), nullable=True),
+    Column("last_result", String(500), nullable=False),
+    Column("created_at", String(40), nullable=False),
+    Column("updated_at", String(40), nullable=False),
+)
+
+Index("ix_callbacks_target", callbacks.c.kind, callbacks.c.target_id, unique=True)

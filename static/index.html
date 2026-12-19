@@ -5051,6 +5051,7 @@
         ["Last PVE status", job.pve_status_text || "—"],
         ["Plan run", job.plan_run_id || "—"],
         ["Change", job.change_ref || "—"],
+        ["Callback", job.callback ? (job.callback.host + " · " + job.callback.status) : "—"],
         ["Plan group", job.plan_group_index !== "" && job.plan_group_index != null ? job.plan_group_index : "—"],
         ["Job ID", job.job_id],
       ];
@@ -7493,6 +7494,7 @@
                 (lines.length ? lines.join(" · ") : "No jobs yet") +
                 (batchTag ? " · batch " + batchTag : "") +
                 (run.change_ref ? " · change " + run.change_ref : "") +
+                (run.callback ? " · callback " + run.callback.host + " " + run.callback.status : "") +
                 (targets ? " · VMs " + targets : "") +
                 (run.rto ? " · RTO " + run.rto : "") +
                 (run.teardown_status ? " · teardown " + run.teardown_status : "") +

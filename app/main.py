@@ -35,8 +35,10 @@ from app.auth import (
     VIEW,
     requires,
 )
+from app import callbacks as callbacks_module
 from app import idempotency
 from app.change_contract import change_ref_from, contract_info
+from app.job_records import JobRecord, job_record as _hash_to_record
 from app.client_errors import public_error_message
 from app.login_security import is_password_hash
 from app import extensions as extensions_module
@@ -417,6 +419,7 @@ class RestoreSelectedRequest(BaseModel):
     change_ref: str | None = None
     request_id: str | None = None
     dry_run: bool = False
+    callback_url: str | None = None
     proxmox_node: str | None = None
     proxmox_nodes: list[str] = Field(default_factory=list)
     proxmox_storage: str | None = None
@@ -436,57 +439,6 @@ class RestoreSelectedRequest(BaseModel):
     add_to_ha: bool = False
     ha_group: str = ""
 
-
-class JobRecord(BaseModel):
-    job_id: str
-    state: str
-    backup_id: str
-    vm_name: str
-    source_vmid: int
-    source_label: str = ""
-    proxmox_vmid: int
-    proxmox_node: str
-    proxmox_storage: str
-    live_restore: bool
-    bwlimit: int = 0
-    restore_mode: str = "normal"
-    power_on: bool = False
-    qga_wait_sec: int = 0
-    qga_ok: str = ""
-    qga_waited_sec: str = ""
-    network_mode: str = "none"
-    lab_bridge: str = ""
-    overwrite: bool = False
-    http_check_url: str = ""
-    http_check_ok: str = ""
-    add_to_ha: bool = False
-    ha_group: str = ""
-    ha_ok: str = ""
-    pve_cluster_id: str = ""
-    progress: int = 0
-    error: str = ""
-    created_at: str = ""
-    updated_at: str = ""
-    restore_started_at: str = ""
-    finished_at: str = ""
-    bytes_done: int = 0
-    bytes_total: int = 0
-    speed_bps: int = 0
-    eta_sec: int | None = None
-    pve_status_text: str = ""
-    pve_upid: str = ""
-    archive: str = ""
-    plan_run_id: str = ""
-    plan_group_index: str = ""
-    change_ref: str = ""
-    backup_size_bytes: int = 0
-    network_bytes_done: int = 0
-    network_speed_bps: int = 0
-    nonzero_bytes_done: int = 0
-    nonzero_speed_bps: int = 0
-    wire_compression_ratio: float = 0.0
-    wire_sample_chunks: int = 0
-    disk_sparsity_ratio: float = 0.0
 
 api = APIRouter(prefix="/api", tags=["api"], dependencies=[Depends(require_ui_session)])
 
@@ -590,6 +542,7 @@ def restore_selected(
     replay = _replay_if_used(cfg, key=key, endpoint=endpoint, change_ref=change_ref, dry_run=dry)
     if replay is not None:
         return replay
+    callback_url = _callback_url_from(cfg, body.callback_url)
     r = redis_client()
     px = cfg.get("proxmox") or {}
     nodes = _resolve_restore_nodes(
@@ -662,7 +615,16 @@ def restore_selected(
             dry_run=dry_run,
         )
         result["change_ref"] = change_ref
+        _attach_callback(result, dry_run)
         return result
+
+    def _attach_callback(result: dict[str, Any], dry_run: bool) -> None:
+        if not callback_url:
+            return
+        if dry_run:
+            result["callback_host"] = callbacks_module.callback_host(callback_url)
+            return
+        result["callback"] = _register_callback(cfg, "job", list(result.get("job_ids") or []), callback_url)
 
     if dry:
         return _dry_run_response(enqueue(dry_run=True), key=key, change_ref=change_ref, would_start=True)
@@ -680,13 +642,17 @@ def restore_selected(
                 "add_to_ha": body.add_to_ha,
             },
             change_ref,
+            callback_url=callback_url,
         ),
     )
     return result
 
 
-def _with_change_ref(detail: dict[str, Any], change_ref: str) -> dict[str, Any]:
-    return {**detail, "change_ref": change_ref} if change_ref else detail
+def _with_change_ref(detail: dict[str, Any], change_ref: str, *, callback_url: str = "") -> dict[str, Any]:
+    out = {**detail, "change_ref": change_ref} if change_ref else dict(detail)
+    if callback_url:
+        out["callback_host"] = callbacks_module.callback_host(callback_url)
+    return out
 
 
 def _replay_response(
@@ -763,6 +729,29 @@ def _start_once(
         log.exception("Could not store the result for idempotency key")
     result["request_id"] = key
     return result
+
+
+def _callback_url_from(cfg: dict[str, Any], value: Any) -> str:
+    """The checked callback URL, or '' when none was sent (400 errors.callback_url)."""
+    if value is None or (isinstance(value, str) and not value.strip()):
+        return ""
+    try:
+        return callbacks_module.validate_url(cfg, value)
+    except callbacks_module.CallbackError as exc:
+        raise HTTPException(status_code=400, detail={"errors": {"callback_url": str(exc)}}) from exc
+
+
+def _register_callback(cfg: dict[str, Any], kind: str, target_ids: list[str], url: str) -> dict[str, Any] | None:
+    """Ask for completion callbacks; the start already happened, so never fail it."""
+    if not url or not target_ids:
+        return None
+    host = callbacks_module.callback_host(url)
+    try:
+        callbacks_module.register(cfg, kind, target_ids, url)
+    except Exception:
+        log.exception("Could not register the completion callback for %s %s", kind, target_ids)
+        return {"host": host, "status": "failed"}
+    return {"host": host, "status": "waiting"}
 
 
 def _dry_run_response(plan: dict[str, Any], *, key: str, change_ref: str, would_start: bool) -> dict[str, Any]:
@@ -876,6 +865,7 @@ class RestoreTagGroupRequest(BaseModel):
     change_ref: str | None = None
     request_id: str | None = None
     dry_run: bool = False
+    callback_url: str | None = None
     at_or_before: str | None = None
     proxmox_node: str | None = None
     proxmox_nodes: list[str] = Field(default_factory=list)
@@ -918,6 +908,7 @@ def restore_tag_group(
     replay = _replay_if_used(cfg, key=key, endpoint=endpoint, change_ref=change_ref, dry_run=dry)
     if replay is not None:
         return replay
+    callback_url = _callback_url_from(cfg, body.callback_url)
     r = redis_client()
     px = cfg.get("proxmox") or {}
     nodes = _resolve_restore_nodes(
@@ -989,6 +980,12 @@ def restore_tag_group(
         )
         result["matched_vmids"] = [row["vmid"] for row in selected]
         result["change_ref"] = change_ref
+        if callback_url and dry_run:
+            result["callback_host"] = callbacks_module.callback_host(callback_url)
+        elif callback_url:
+            result["callback"] = _register_callback(
+                cfg, "job", list(result.get("job_ids") or []), callback_url
+            )
         return result
 
     if dry:
@@ -1007,6 +1004,7 @@ def restore_tag_group(
                 "overwrite": body.overwrite,
             },
             change_ref,
+            callback_url=callback_url,
         ),
     )
     return result
@@ -1082,6 +1080,7 @@ class PlanRunRequest(BaseModel):
     change_ref: str | None = None
     request_id: str | None = None
     dry_run: bool = False
+    callback_url: str | None = None
     at_or_before: str | None = None
     location_id: str | None = None
     drill: bool = False
@@ -1405,6 +1404,7 @@ def api_run_plan(
     )
     if replay is not None:
         return replay
+    callback_url = _callback_url_from(cfg, body.callback_url)
     plan = plans_module.get_plan(r, cfg, plan_id)
     if not plan:
         raise HTTPException(status_code=404, detail="Plan not found")
@@ -1460,6 +1460,14 @@ def api_run_plan(
         raise HTTPException(status_code=400, detail="Plan resolved to zero backups at this point in time")
 
     def start(dry_run: bool = False) -> dict[str, Any]:
+        result = _start_run(dry_run)
+        if callback_url and dry_run:
+            result["callback_host"] = callbacks_module.callback_host(callback_url)
+        elif callback_url:
+            _register_callback(cfg, "plan_run", [str(result.get("id") or "")], callback_url)
+        return result
+
+    def _start_run(dry_run: bool) -> dict[str, Any]:
         try:
             return plans_module.start_plan_run(
                 r,
@@ -1500,6 +1508,7 @@ def api_run_plan(
         _with_change_ref(
             {"plan_id": plan_id, "run_id": run.get("id"), "drill": drill, "overwrite": body.overwrite},
             change_ref,
+            callback_url=callback_url,
         ),
     )
     out = plans_module.aggregate_plan_run(r, cfg, run)
@@ -1855,69 +1864,6 @@ def api_compliance_dashboard() -> dict[str, Any]:
     )
 
 
-def _hash_to_record(data: dict[str, str]) -> JobRecord:
-    eta_raw = (data.get("eta_sec") or "").strip()
-    eta_sec: int | None
-    if eta_raw == "":
-        eta_sec = None
-    else:
-        try:
-            eta_sec = int(eta_raw)
-        except ValueError:
-            eta_sec = None
-    return JobRecord(
-        job_id=data["job_id"],
-        state=data.get("state", ""),
-        backup_id=data.get("backup_id", ""),
-        vm_name=data.get("vm_name", ""),
-        source_vmid=safe_int(data.get("source_vmid"), 0),
-        source_label=data.get("source_label", ""),
-        proxmox_vmid=safe_int(data.get("proxmox_vmid"), 0),
-        proxmox_node=data.get("proxmox_node", ""),
-        proxmox_storage=data.get("proxmox_storage", ""),
-        live_restore=data.get("live_restore", "0") == "1",
-        bwlimit=safe_int(data.get("bwlimit"), 0),
-        restore_mode=(data.get("restore_mode") or "normal").strip().lower() or "normal",
-        power_on=data.get("power_on", "0") == "1",
-        qga_wait_sec=safe_int(data.get("qga_wait_sec"), 0),
-        qga_ok=data.get("qga_ok", ""),
-        qga_waited_sec=data.get("qga_waited_sec", ""),
-        network_mode=(data.get("network_mode") or "none").strip().lower() or "none",
-        lab_bridge=data.get("lab_bridge", ""),
-        overwrite=data.get("overwrite", "0") == "1",
-        http_check_url=data.get("http_check_url", ""),
-        http_check_ok=data.get("http_check_ok", ""),
-        add_to_ha=data.get("add_to_ha", "0") == "1",
-        ha_group=data.get("ha_group", ""),
-        ha_ok=data.get("ha_ok", ""),
-        pve_cluster_id=data.get("pve_cluster_id", ""),
-        progress=safe_int(data.get("progress"), 0),
-        error=data.get("error", ""),
-        created_at=data.get("created_at", ""),
-        updated_at=data.get("updated_at", ""),
-        restore_started_at=data.get("restore_started_at", ""),
-        finished_at=data.get("finished_at", ""),
-        bytes_done=safe_int(data.get("bytes_done"), 0),
-        bytes_total=safe_int(data.get("bytes_total"), 0),
-        speed_bps=safe_int(data.get("speed_bps"), 0),
-        eta_sec=eta_sec,
-        pve_status_text=data.get("pve_status_text", ""),
-        pve_upid=data.get("pve_upid", ""),
-        archive=data.get("archive", ""),
-        plan_run_id=data.get("plan_run_id", ""),
-        change_ref=data.get("change_ref", ""),
-        plan_group_index=data.get("plan_group_index", ""),
-        backup_size_bytes=safe_int(data.get("backup_size_bytes"), 0),
-        network_bytes_done=safe_int(data.get("network_bytes_done"), 0),
-        network_speed_bps=safe_int(data.get("network_speed_bps"), 0),
-        nonzero_bytes_done=safe_int(data.get("nonzero_bytes_done"), 0),
-        nonzero_speed_bps=safe_int(data.get("nonzero_speed_bps"), 0),
-        wire_compression_ratio=safe_float(data.get("wire_compression_ratio"), 0.0),
-        wire_sample_chunks=safe_int(data.get("wire_sample_chunks"), 0),
-        disk_sparsity_ratio=safe_float(data.get("disk_sparsity_ratio"), 0.0),
-    )
-
-
 def _max_concurrent_from_cfg(cfg: dict[str, Any]) -> int:
     return max(1, int((cfg.get("worker") or {}).get("max_concurrent_restores", 2) or 2))
 
@@ -2028,7 +1974,9 @@ def get_job(job_id: str) -> JobRecord:
     data = jobstore.get(cfg, job_id)
     if not data:
         raise HTTPException(status_code=404, detail="Job not found")
-    return _hash_to_record(data)
+    record = _hash_to_record(data)
+    record.callback = callbacks_module.status_for(cfg, "job", [job_id]).get(job_id)
+    return record
 
 
 @api.post("/jobs/{job_id}/stop", dependencies=[Depends(requires(RESTORE_RUN))], response_model=JobRecord)
@@ -2219,13 +2167,20 @@ def app_version() -> str:
         return "0.0.0"
 
 
+def _config_or_none() -> dict[str, Any] | None:
+    try:
+        return load_config()
+    except Exception:
+        return None
+
+
 @app.get("/version")
 def version() -> dict[str, Any]:
     out: dict[str, Any] = {
         "name": "restore-engine",
         "version": app_version(),
         "edition": extensions_module.registry.edition,
-        "change_contract": contract_info(),
+        "change_contract": contract_info(_config_or_none()),
     }
     rev = (os.environ.get("RESTORE_ENGINE_GIT_REVISION") or "").strip()
     if rev:

@@ -1,5 +1,17 @@
 # Upgrading restore-engine
 
+## 0.6.x to 0.7.0
+
+0.7.0 adds the change contract: the API surface a change gateway or pipeline uses to start restores on behalf of an approved change. See [CHANGE_CONTRACT.md](CHANGE_CONTRACT.md). Nothing changes for callers that don't use it, and there is no new required setting. Replace the files and the image, and set `RESTORE_ENGINE_IMAGE_TAG` to `0.7.0` (or remove it) if you pinned it in `.env`.
+
+- **Two database migrations run at the first start:** `0004` adds the `idempotency_keys` table, `0005` the `callbacks` table. Both are new tables, so nothing existing is rewritten. As before, the API and the worker apply migrations themselves; `python -m app.db status` shows revision `0005` afterwards.
+- **Change reference.** The restore and plan-run starts accept `change_ref` (or the `X-Change-Ref` header). Jobs, plan runs, reports, the audit log and the UI show it, and `GET /api/jobs` and `GET /api/plan-runs` filter on it.
+- **Idempotency key.** The same starts accept `Idempotency-Key` (or `request_id`); a retry returns the first result instead of restoring again. Keys are kept 30 days (`change_contract.idempotency_retain_days`).
+- **Dry run.** `?dry_run=true` runs every check and the VMID and node assignment, and returns what a start would do without starting it.
+- **Completion callbacks** are off until you set `change_contract.callbacks.allowed_hosts` and a secret of 32+ characters (see `config.docker.example.yaml`). The worker then sends a signed POST when a job or plan run that asked for one ends.
+- `GET /version` reports `change_contract` with the features this install offers.
+- `POST /api/jobs/restore-tag-group` now writes a `restore.enqueue` audit entry, as `restore-selected` already did.
+
 ## 0.6.0 to 0.6.1
 
 0.6.1 fixes what a lab smoke test of 0.6.0 found. There is no database migration and no new required setting: replace the files and the image, and set `RESTORE_ENGINE_IMAGE_TAG` to `0.6.1` (or remove it) if you pinned it in `.env`.

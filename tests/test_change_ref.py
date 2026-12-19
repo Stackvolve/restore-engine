@@ -101,13 +101,13 @@ def test_validate_rejects_bad_format(value: str) -> None:
 
 
 def test_contract_info() -> None:
-    assert contract_info() == {"version": 1, "features": ["change_ref"]}
+    assert contract_info() == {"version": 1, "features": ["change_ref", "idempotency_key", "dry_run"]}
 
 
 def test_version_endpoint_advertises_contract(main_module: Any) -> None:
     res = TestClient(main_module.app).get("/version")
     assert res.status_code == 200
-    assert res.json()["change_contract"] == {"version": 1, "features": ["change_ref"]}
+    assert res.json()["change_contract"] == {"version": 1, "features": ["change_ref", "idempotency_key", "dry_run"]}
 
 
 # --- restore-selected ---------------------------------------------------------

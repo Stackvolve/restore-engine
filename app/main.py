@@ -11,11 +11,12 @@ import threading
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 from pathlib import Path
+from collections.abc import Callable
 from typing import Any
 
 import redis
 import yaml
-from fastapi import APIRouter, Depends, FastAPI, HTTPException, Request
+from fastapi import APIRouter, Depends, FastAPI, HTTPException, Query, Request
 from fastapi.responses import FileResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
@@ -34,6 +35,7 @@ from app.auth import (
     VIEW,
     requires,
 )
+from app import idempotency
 from app.change_contract import change_ref_from, contract_info
 from app.client_errors import public_error_message
 from app.login_security import is_password_hash
@@ -297,6 +299,7 @@ def _enqueue_restores(
     ha_group: str = "",
     pve_cluster_id: str = "",
     change_ref: str = "",
+    dry_run: bool = False,
 ) -> dict[str, Any]:
     """API wrapper around jobs.enqueue_restores (maps errors to HTTP)."""
     try:
@@ -325,6 +328,7 @@ def _enqueue_restores(
             ha_group=ha_group,
             pve_cluster_id=pve_cluster_id,
             change_ref=change_ref,
+            dry_run=dry_run,
         )
     except RuntimeError as exc:
         msg = str(exc)
@@ -408,8 +412,11 @@ def _assert_power_on_isolation(
 
 class RestoreSelectedRequest(BaseModel):
     backup_ids: list[str] = Field(min_length=1)
-    # Change contract: the change that authorised this start (X-Change-Ref wins).
+    # Change contract: the change that authorised this start (X-Change-Ref wins),
+    # the idempotency key (Idempotency-Key wins) and dry run (?dry_run=true too).
     change_ref: str | None = None
+    request_id: str | None = None
+    dry_run: bool = False
     proxmox_node: str | None = None
     proxmox_nodes: list[str] = Field(default_factory=list)
     proxmox_storage: str | None = None
@@ -572,9 +579,17 @@ def _require_storage_selection(
 
 
 @api.post("/jobs/restore-selected", dependencies=[Depends(requires(RESTORE_RUN))])
-def restore_selected(request: Request, body: RestoreSelectedRequest) -> dict[str, Any]:
+def restore_selected(
+    request: Request, body: RestoreSelectedRequest, dry_run: bool = Query(False)
+) -> dict[str, Any]:
     change_ref = change_ref_from(request, body.change_ref)
+    key = idempotency.key_from(request, body.request_id)
+    dry = bool(dry_run or body.dry_run)
     cfg = load_config()
+    endpoint = "jobs.restore-selected"
+    replay = _replay_if_used(cfg, key=key, endpoint=endpoint, change_ref=change_ref, dry_run=dry)
+    if replay is not None:
+        return replay
     r = redis_client()
     px = cfg.get("proxmox") or {}
     nodes = _resolve_restore_nodes(
@@ -623,28 +638,37 @@ def restore_selected(request: Request, body: RestoreSelectedRequest) -> dict[str
         allow_non_isolated=body.allow_non_isolated,
     )
 
-    result = _enqueue_restores(
-        r,
-        cfg,
-        ordered,
-        nodes=nodes,
-        target_storage=default_storage,
-        storage_by_node=storage_by_node,
-        vmid_start=body.proxmox_vmid_start,
-        live_restore=body.live_restore,
-        bwlimit=body.bwlimit,
-        restore_mode=body.restore_mode,
-        power_on=body.power_on,
-        qga_wait_sec=body.qga_wait_sec,
-        network_mode=body.network_mode,
-        lab_bridge=body.lab_bridge,
-        overwrite=body.overwrite,
-        http_check_url=body.http_check_url,
-        add_to_ha=body.add_to_ha,
-        ha_group=body.ha_group,
-        change_ref=change_ref,
-    )
-    result["change_ref"] = change_ref
+    def enqueue(dry_run: bool = False) -> dict[str, Any]:
+        result = _enqueue_restores(
+            r,
+            cfg,
+            ordered,
+            nodes=nodes,
+            target_storage=default_storage,
+            storage_by_node=storage_by_node,
+            vmid_start=body.proxmox_vmid_start,
+            live_restore=body.live_restore,
+            bwlimit=body.bwlimit,
+            restore_mode=body.restore_mode,
+            power_on=body.power_on,
+            qga_wait_sec=body.qga_wait_sec,
+            network_mode=body.network_mode,
+            lab_bridge=body.lab_bridge,
+            overwrite=body.overwrite,
+            http_check_url=body.http_check_url,
+            add_to_ha=body.add_to_ha,
+            ha_group=body.ha_group,
+            change_ref=change_ref,
+            dry_run=dry_run,
+        )
+        result["change_ref"] = change_ref
+        return result
+
+    if dry:
+        return _dry_run_response(enqueue(dry_run=True), key=key, change_ref=change_ref, would_start=True)
+    result = _start_once(cfg, key=key, endpoint=endpoint, change_ref=change_ref, start=enqueue)
+    if result.get("idempotent_replay"):
+        return result
     _audit_action(
         request,
         "restore.enqueue",
@@ -663,6 +687,89 @@ def restore_selected(request: Request, body: RestoreSelectedRequest) -> dict[str
 
 def _with_change_ref(detail: dict[str, Any], change_ref: str) -> dict[str, Any]:
     return {**detail, "change_ref": change_ref} if change_ref else detail
+
+
+def _replay_response(
+    record: dict[str, Any],
+    *,
+    key: str,
+    endpoint: str,
+    change_ref: str,
+    dry_run: bool,
+    render: Callable[[dict[str, Any]], dict[str, Any]],
+) -> dict[str, Any]:
+    """The first start's result for a retried key (409 if the retry does not match)."""
+    idempotency.check_record(record, endpoint=endpoint, change_ref=change_ref)
+    resp = render(dict(record.get("response") or {}))
+    resp["idempotent_replay"] = True
+    resp["request_id"] = key
+    resp["change_ref"] = record.get("change_ref") or ""
+    if dry_run:
+        # A real start with this key would return the existing result.
+        resp["dry_run"] = True
+        resp["would_start"] = False
+    return resp
+
+
+def _replay_if_used(
+    cfg: dict[str, Any],
+    *,
+    key: str,
+    endpoint: str,
+    change_ref: str,
+    dry_run: bool,
+    render: Callable[[dict[str, Any]], dict[str, Any]] = dict,
+) -> dict[str, Any] | None:
+    if not key:
+        return None
+    record = idempotency.lookup(cfg, key)
+    if not record:
+        return None
+    return _replay_response(
+        record, key=key, endpoint=endpoint, change_ref=change_ref, dry_run=dry_run, render=render
+    )
+
+
+def _start_once(
+    cfg: dict[str, Any],
+    *,
+    key: str,
+    endpoint: str,
+    change_ref: str,
+    start: Callable[[], dict[str, Any]],
+    store: Callable[[dict[str, Any]], dict[str, Any]] = dict,
+    render: Callable[[dict[str, Any]], dict[str, Any]] = dict,
+) -> dict[str, Any]:
+    """Run ``start`` once per idempotency key; a concurrent retry gets 409 or the result."""
+    if not key:
+        return start()
+    if not idempotency.claim(cfg, key, endpoint=endpoint, change_ref=change_ref):
+        record = idempotency.lookup(cfg, key)
+        if record:
+            return _replay_response(
+                record, key=key, endpoint=endpoint, change_ref=change_ref, dry_run=False, render=render
+            )
+        msg = "A start with this request_id just finished or lapsed; retry."
+        raise HTTPException(status_code=409, detail={"errors": {"request_id": msg}})
+    try:
+        result = start()
+    except BaseException:
+        idempotency.release(cfg, key)
+        raise
+    try:
+        idempotency.complete(cfg, key, store(result))
+    except Exception:
+        # The start happened; a retry before the pending row lapses gets 409.
+        log.exception("Could not store the result for idempotency key")
+    result["request_id"] = key
+    return result
+
+
+def _dry_run_response(plan: dict[str, Any], *, key: str, change_ref: str, would_start: bool) -> dict[str, Any]:
+    resp = {"dry_run": True, "would_start": would_start, **plan, "change_ref": change_ref}
+    if key:
+        resp["request_id"] = key
+    return resp
 
 
 def _audit_action(request: Request, action: str, detail: dict[str, Any] | None = None) -> None:
@@ -767,6 +874,8 @@ def infra_monitoring_config() -> dict[str, Any]:
 class RestoreTagGroupRequest(BaseModel):
     tag: str = Field(min_length=1)
     change_ref: str | None = None
+    request_id: str | None = None
+    dry_run: bool = False
     at_or_before: str | None = None
     proxmox_node: str | None = None
     proxmox_nodes: list[str] = Field(default_factory=list)
@@ -798,9 +907,17 @@ def _latest_per_vmid(rows: list[dict[str, Any]], cutoff: str) -> list[dict[str, 
 
 
 @api.post("/jobs/restore-tag-group", dependencies=[Depends(requires(RESTORE_RUN))])
-def restore_tag_group(request: Request, body: RestoreTagGroupRequest) -> dict[str, Any]:
+def restore_tag_group(
+    request: Request, body: RestoreTagGroupRequest, dry_run: bool = Query(False)
+) -> dict[str, Any]:
     change_ref = change_ref_from(request, body.change_ref)
+    key = idempotency.key_from(request, body.request_id)
+    dry = bool(dry_run or body.dry_run)
     cfg = load_config()
+    endpoint = "jobs.restore-tag-group"
+    replay = _replay_if_used(cfg, key=key, endpoint=endpoint, change_ref=change_ref, dry_run=dry)
+    if replay is not None:
+        return replay
     r = redis_client()
     px = cfg.get("proxmox") or {}
     nodes = _resolve_restore_nodes(
@@ -817,9 +934,12 @@ def restore_tag_group(request: Request, body: RestoreTagGroupRequest) -> dict[st
     )
 
     cutoff = normalize_cutoff(body.at_or_before)
+    nothing = {"enqueued": 0, "job_ids": [], "proxmox_vmids_assigned": [], "matched_vmids": []}
+    if dry:
+        nothing = _dry_run_response(nothing, key=key, change_ref=change_ref, would_start=False)
     candidates = _latest_per_vmid(list_vm_backups(cfg), cutoff)
     if not candidates:
-        return {"enqueued": 0, "job_ids": [], "proxmox_vmids_assigned": [], "matched_vmids": []}
+        return nothing
 
     tags_by_id, _errors = _resolve_tags(cfg, candidates, tag_node)
     wanted = body.tag.strip().lower()
@@ -829,7 +949,7 @@ def restore_tag_group(request: Request, body: RestoreTagGroupRequest) -> dict[st
         if wanted in {t.lower() for t in tags_by_id.get(row["backup_id"], [])}
     ]
     if not selected:
-        return {"enqueued": 0, "job_ids": [], "proxmox_vmids_assigned": [], "matched_vmids": []}
+        return nothing
 
     _assert_overwrite_confirm(
         overwrite=body.overwrite,
@@ -845,27 +965,37 @@ def restore_tag_group(request: Request, body: RestoreTagGroupRequest) -> dict[st
     )
 
     selected.sort(key=lambda row: row["vmid"])
-    result = _enqueue_restores(
-        r,
-        cfg,
-        selected,
-        nodes=nodes,
-        target_storage=default_storage,
-        storage_by_node=storage_by_node,
-        vmid_start=body.proxmox_vmid_start,
-        live_restore=body.live_restore,
-        bwlimit=body.bwlimit,
-        restore_mode=body.restore_mode,
-        power_on=body.power_on,
-        qga_wait_sec=body.qga_wait_sec,
-        network_mode=body.network_mode,
-        lab_bridge=body.lab_bridge,
-        overwrite=body.overwrite,
-        http_check_url=body.http_check_url,
-        change_ref=change_ref,
-    )
-    result["matched_vmids"] = [row["vmid"] for row in selected]
-    result["change_ref"] = change_ref
+
+    def enqueue(dry_run: bool = False) -> dict[str, Any]:
+        result = _enqueue_restores(
+            r,
+            cfg,
+            selected,
+            nodes=nodes,
+            target_storage=default_storage,
+            storage_by_node=storage_by_node,
+            vmid_start=body.proxmox_vmid_start,
+            live_restore=body.live_restore,
+            bwlimit=body.bwlimit,
+            restore_mode=body.restore_mode,
+            power_on=body.power_on,
+            qga_wait_sec=body.qga_wait_sec,
+            network_mode=body.network_mode,
+            lab_bridge=body.lab_bridge,
+            overwrite=body.overwrite,
+            http_check_url=body.http_check_url,
+            change_ref=change_ref,
+            dry_run=dry_run,
+        )
+        result["matched_vmids"] = [row["vmid"] for row in selected]
+        result["change_ref"] = change_ref
+        return result
+
+    if dry:
+        return _dry_run_response(enqueue(dry_run=True), key=key, change_ref=change_ref, would_start=True)
+    result = _start_once(cfg, key=key, endpoint=endpoint, change_ref=change_ref, start=enqueue)
+    if result.get("idempotent_replay"):
+        return result
     _audit_action(
         request,
         "restore.enqueue",
@@ -950,6 +1080,8 @@ class PlanUpdate(BaseModel):
 
 class PlanRunRequest(BaseModel):
     change_ref: str | None = None
+    request_id: str | None = None
+    dry_run: bool = False
     at_or_before: str | None = None
     location_id: str | None = None
     drill: bool = False
@@ -1252,10 +1384,27 @@ def api_preview_plan_members(plan_id: str, body: PlanMembersPreviewRequest) -> d
 
 
 @api.post("/plans/{plan_id}/run", dependencies=[Depends(requires(PLANS_RUN))])
-def api_run_plan(plan_id: str, request: Request, body: PlanRunRequest) -> dict[str, Any]:
+def api_run_plan(
+    plan_id: str, request: Request, body: PlanRunRequest, dry_run: bool = Query(False)
+) -> dict[str, Any]:
     change_ref = change_ref_from(request, body.change_ref)
+    key = idempotency.key_from(request, body.request_id)
+    dry = bool(dry_run or body.dry_run)
     cfg = load_config()
     r = redis_client()
+    endpoint = f"plans.run:{plan_id}"
+
+    def render_run(stored: dict[str, Any]) -> dict[str, Any]:
+        # A replay shows the run as it is now, not as it was at the start.
+        run_id = str(stored.get("run_id") or "")
+        current = plans_module.get_plan_run(r, cfg, run_id) if run_id else None
+        return plans_module.aggregate_plan_run(r, cfg, current) if current else {"id": run_id}
+
+    replay = _replay_if_used(
+        cfg, key=key, endpoint=endpoint, change_ref=change_ref, dry_run=dry, render=render_run
+    )
+    if replay is not None:
+        return replay
     plan = plans_module.get_plan(r, cfg, plan_id)
     if not plan:
         raise HTTPException(status_code=404, detail="Plan not found")
@@ -1310,27 +1459,41 @@ def api_run_plan(plan_id: str, request: Request, body: PlanRunRequest) -> dict[s
     if not any(group_rows):
         raise HTTPException(status_code=400, detail="Plan resolved to zero backups at this point in time")
 
-    try:
-        run = plans_module.start_plan_run(
-            r,
-            cfg,
-            plan=plan,
-            location=location,
-            cutoff=cutoff,
-            group_rows=group_rows,
-            enqueue_fn=_enqueue_restores,
-            drill=drill,
-            auto_teardown=bool(body.auto_teardown),
-            powered_off=body.powered_off,
-            power_on=bool(body.power_on),
-            qga_wait_sec=int(body.qga_wait_sec or 0),
-            overwrite=bool(body.overwrite),
-            change_ref=change_ref,
-        )
-    except ValueError as exc:
-        raise _http_value_error(exc) from exc
-    except HTTPException:
-        raise
+    def start(dry_run: bool = False) -> dict[str, Any]:
+        try:
+            return plans_module.start_plan_run(
+                r,
+                cfg,
+                plan=plan,
+                location=location,
+                cutoff=cutoff,
+                group_rows=group_rows,
+                enqueue_fn=_enqueue_restores,
+                drill=drill,
+                auto_teardown=bool(body.auto_teardown),
+                powered_off=body.powered_off,
+                power_on=bool(body.power_on),
+                qga_wait_sec=int(body.qga_wait_sec or 0),
+                overwrite=bool(body.overwrite),
+                change_ref=change_ref,
+                dry_run=dry_run,
+            )
+        except ValueError as exc:
+            raise _http_value_error(exc) from exc
+
+    if dry:
+        return _dry_run_response(start(dry_run=True), key=key, change_ref=change_ref, would_start=True)
+    run = _start_once(
+        cfg,
+        key=key,
+        endpoint=endpoint,
+        change_ref=change_ref,
+        start=start,
+        store=lambda started: {"run_id": started.get("id")},
+        render=render_run,
+    )
+    if run.get("idempotent_replay"):
+        return run
     _audit_action(
         request,
         "plan.run",
@@ -1339,7 +1502,10 @@ def api_run_plan(plan_id: str, request: Request, body: PlanRunRequest) -> dict[s
             change_ref,
         ),
     )
-    return plans_module.aggregate_plan_run(r, cfg, run)
+    out = plans_module.aggregate_plan_run(r, cfg, run)
+    if key:
+        out["request_id"] = key
+    return out
 
 
 @api.get("/plan-runs", dependencies=[Depends(requires(VIEW))])

@@ -127,7 +127,9 @@ Optional tags (like UI **Load tags**):
 
 1. `GET /api/restore-defaults`
 2. Pick `backup_ids` (show names/VMIDs to user; confirm)
-3. `POST /api/jobs/restore-selected`:
+3. Check first: send the request below with `"dry_run": true` and show the user the returned `targets` (VMID, node, storage per backup). Nothing is created.
+4. Then send it for real with a `request_id` (for example a UUID you keep), so a retry after a timeout returns the first result instead of restoring twice. Add `change_ref` when the user gives a change or ticket number.
+5. `POST /api/jobs/restore-selected`:
 
 ```json
 {

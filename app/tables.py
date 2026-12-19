@@ -114,3 +114,19 @@ job_logs = Table(
     Column("job_id", String(64), ForeignKey("jobs.id", ondelete="CASCADE"), nullable=False, index=True),
     Column("entry", Text, nullable=False),
 )
+
+# Change contract: one row per idempotency key (Idempotency-Key / request_id),
+# so a retried start returns the first result instead of starting again.
+# A pending row is a start in progress; it lapses at expires_at if the
+# process died before finishing it.
+idempotency_keys = Table(
+    "idempotency_keys",
+    metadata,
+    Column("key", String(64), primary_key=True),
+    Column("endpoint", String(200), nullable=False),
+    Column("change_ref", String(128), nullable=False),
+    Column("state", String(20), nullable=False),
+    Column("response", JSON, nullable=True),
+    Column("created_at", String(40), nullable=False),
+    Column("expires_at", String(40), nullable=False, index=True),
+)

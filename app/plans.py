@@ -1404,6 +1404,36 @@ def _record_assigned_targets(run: dict[str, Any], result: dict[str, Any]) -> Non
         run["next_vmid"] = max(assigned_ids) + 1
 
 
+def _plan_run_preview(
+    run: dict[str, Any],
+    group_rows: list[list[dict[str, Any]]],
+    start_idx: int,
+    first: dict[str, Any],
+) -> dict[str, Any]:
+    """What a plan start would do (dry run). Later groups get VMIDs when they start."""
+    keys = (
+        "plan_id", "plan_name", "cutoff", "location_id", "location_name", "pve_cluster_id",
+        "restore_mode", "drill", "auto_teardown", "powered_off", "power_on", "qga_wait_sec",
+        "live_restore", "network_mode", "overwrite", "halt_on_error", "change_ref",
+    )
+    groups = [
+        {
+            "index": idx,
+            "group_id": gid,
+            "member_count": len(rows),
+            "source_vmids": [row.get("vmid") for row in rows],
+        }
+        for idx, (gid, rows) in enumerate(zip(run["group_ids"], group_rows, strict=True))
+    ]
+    return {
+        **{k: run.get(k) for k in keys},
+        "member_count": sum(len(rows) for rows in group_rows),
+        "groups": groups,
+        "first_group_index": start_idx,
+        "first_group": first,
+    }
+
+
 def start_plan_run(
     r: redis.Redis,
     cfg: dict[str, Any],
@@ -1420,8 +1450,13 @@ def start_plan_run(
     qga_wait_sec: int = 0,
     overwrite: bool = False,
     change_ref: str = "",
+    dry_run: bool = False,
 ) -> dict[str, Any]:
     """Create a plan run and enqueue the first non-empty group.
+
+    ``dry_run`` checks the start the same way (including that no other run is
+    active, and the first group's VMID/node assignment) and returns a preview
+    instead of a run; nothing is saved or queued.
 
     Drill runs default to powered-off restores unless ``power_on`` (or location
     ``power_on``) is set — for isolated DR sites that can boot guests safely.
@@ -1432,6 +1467,24 @@ def start_plan_run(
         raise ValueError("group_rows length must match plan.group_ids")
     if not any(group_rows):
         raise ValueError("plan resolved to zero backups")
+
+    run_kwargs: dict[str, Any] = dict(
+        plan=plan,
+        location=location,
+        cutoff=cutoff,
+        group_rows=group_rows,
+        enqueue_fn=enqueue_fn,
+        drill=drill,
+        auto_teardown=auto_teardown,
+        powered_off=powered_off,
+        power_on=power_on,
+        qga_wait_sec=qga_wait_sec,
+        overwrite=overwrite,
+        change_ref=change_ref,
+    )
+    if dry_run:
+        assert_no_running_plan_run(r, cfg)
+        return _start_plan_run_unlocked(r, cfg, dry_run=True, **run_kwargs)
 
     # Serialize starts so two operators / schedule + API cannot overlap plan runs.
     lock_key = _redis_cfg(cfg).get("plan_run_start_lock_key", "restore:planruns:start_lock")
@@ -1452,22 +1505,7 @@ def start_plan_run(
         )
     try:
         assert_no_running_plan_run(r, cfg)
-        return _start_plan_run_unlocked(
-            r,
-            cfg,
-            plan=plan,
-            location=location,
-            cutoff=cutoff,
-            group_rows=group_rows,
-            enqueue_fn=enqueue_fn,
-            drill=drill,
-            auto_teardown=auto_teardown,
-            powered_off=powered_off,
-            power_on=power_on,
-            qga_wait_sec=qga_wait_sec,
-            overwrite=overwrite,
-            change_ref=change_ref,
-        )
+        return _start_plan_run_unlocked(r, cfg, **run_kwargs)
     finally:
         try:
             r.delete(lock_key)
@@ -1491,6 +1529,7 @@ def _start_plan_run_unlocked(
     qga_wait_sec: int = 0,
     overwrite: bool = False,
     change_ref: str = "",
+    dry_run: bool = False,
 ) -> dict[str, Any]:
     run_id = str(uuid.uuid4())
     from app.pve_client import batch_id_from_plan_run_id
@@ -1590,6 +1629,34 @@ def _start_plan_run_unlocked(
     if start_idx is None:
         raise ValueError("plan resolved to zero backups")
     run["current_group_index"] = start_idx
+
+    if dry_run:
+        first = enqueue_fn(
+            r,
+            cfg,
+            group_rows[start_idx],
+            node=location["node"],
+            nodes=location_nodes,
+            target_storage=location["storage"],
+            storage_by_node=dict(location.get("storage_by_node") or {}),
+            vmid_start=int(location["vmid_start"]),
+            live_restore=live,
+            bwlimit=int(location.get("bwlimit", 0) or 0),
+            restore_mode=str(location.get("restore_mode") or "normal"),
+            plan_group_index=start_idx,
+            power_on=do_power_on,
+            qga_wait_sec=qga_sec,
+            network_mode=net_mode,
+            lab_bridge=lab_bridge,
+            overwrite=do_overwrite,
+            http_check_url=http_check,
+            add_to_ha=do_add_ha,
+            ha_group=ha_group,
+            pve_cluster_id=loc_cluster,
+            change_ref=change_ref or "",
+            dry_run=True,
+        )
+        return _plan_run_preview(run, group_rows, start_idx, first)
 
     # Persist STARTING shell first so the one-active-plan guard holds, but
     # advance_plan_runs will not treat empty job lists as completion (RE-05).

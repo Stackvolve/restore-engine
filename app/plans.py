@@ -1434,6 +1434,9 @@ def _plan_run_preview(
     }
 
 
+POWER_CONFLICT = "powered_off=true cannot be combined with power_on=true or qga_wait_sec > 0"
+
+
 def start_plan_run(
     r: redis.Redis,
     cfg: dict[str, Any],
@@ -1544,12 +1547,19 @@ def _start_plan_run_unlocked(
 
     # Location power_on / qga are defaults for recovery runs only.
     # Drills stay powered-off unless the run explicitly requests power_on / QGA.
+    # An explicit powered_off=True beats the location's defaults: a caller that
+    # asked for VMs left off must never get them booted.
     try:
         qga_sec = max(0, int(qga_wait_sec or 0))
     except (TypeError, ValueError):
         qga_sec = 0
+    explicit_off = powered_off is True
+    if explicit_off and (bool(power_on) or qga_sec > 0):
+        raise ValueError(POWER_CONFLICT)
     if is_drill:
         do_power_on = bool(power_on) or qga_sec > 0
+    elif explicit_off:
+        do_power_on = False
     else:
         do_power_on = bool(power_on) or bool(location.get("power_on", False))
         if qga_sec <= 0 and do_power_on:

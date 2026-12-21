@@ -129,6 +129,24 @@ stops before changing anything.
 - A dry run needs the same permission as the start, and is not written to
   the audit log.
 
+## Power state of a plan run
+
+A location's `power_on` and `qga_wait_sec` are defaults for recovery runs.
+A caller that needs a definite answer says so in the plan-run body:
+
+- `"powered_off": true` leaves every restored VM off, whatever the
+  location's defaults. Live restore is off too, and the power-on isolation
+  check does not apply, because nothing boots.
+- `"power_on": true` boots them (with the location's network isolation
+  rules, or `allow_non_isolated`).
+- Asking for both, or for `powered_off` with `qga_wait_sec` above 0, is
+  refused with **400**.
+- Without either, a recovery follows the location's defaults, and a drill
+  stays off unless it asks to boot.
+
+The run and its dry run report the result as `power_on` and `powered_off`.
+Before 0.7.1, the location's `power_on` default won over `"powered_off": true`.
+
 ## Completion callback (`completion_callback`)
 
 A start can name a `callback_url`. When the work ends, restore-engine sends

@@ -1436,9 +1436,13 @@ def api_run_plan(
     )
     net_mode = str(location.get("network_mode") or "none")
     drill = bool(body.drill)
-    # Location power_on is a recovery default; drills ignore it unless the run opts in.
+    explicit_off = body.powered_off is True
+    if explicit_off and (body.power_on or int(body.qga_wait_sec or 0) > 0):
+        raise HTTPException(status_code=400, detail=plans_module.POWER_CONFLICT)
+    # Location power_on is a recovery default; drills ignore it unless the run opts in,
+    # and an explicit powered_off=true overrides it.
     wants_power = bool(body.power_on) or (
-        (not drill) and bool(location.get("power_on"))
+        (not drill) and not explicit_off and bool(location.get("power_on"))
     )
     # Drill default is powered-off; isolation gate only when something will boot.
     live = bool(location.get("live_restore", False)) and not drill and (

@@ -3,7 +3,7 @@
 fastapi==0.168.0
 uvicorn[standard]==0.56.0
 itsdangerous==2.2.0
-redis==8.2.0
+redis==8.2.1
 PyYAML==6.0.4
 proxmoxer==2.3.0
 requests==2.34.2

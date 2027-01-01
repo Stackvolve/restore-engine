@@ -1445,9 +1445,7 @@ def api_run_plan(
         (not drill) and not explicit_off and bool(location.get("power_on"))
     )
     # Drill default is powered-off; isolation gate only when something will boot.
-    live = bool(location.get("live_restore", False)) and not drill and (
-        body.powered_off is not True
-    )
+    live = plans_module.uses_live_restore(location, drill=drill, powered_off=body.powered_off)
     if wants_power or live or int(body.qga_wait_sec or 0) > 0:
         _assert_power_on_isolation(
             power_on=wants_power,
@@ -1796,6 +1794,14 @@ def api_assure_plan(plan_id: str, request: Request, body: PlanAssureRequest | No
         raise HTTPException(
             status_code=400,
             detail="assurance_require_http is set but location has no http_check_url",
+        )
+    if need_http and str(location.get("network_mode") or "").strip().lower() == "unlink":
+        raise HTTPException(
+            status_code=400,
+            detail=(
+                "assurance_require_http can't be used with network_mode=unlink: the restored VMs have no "
+                "network, so only another machine could answer. Use remap with a lab bridge, or require QGA"
+            ),
         )
 
     qga_sec = 0

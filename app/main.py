@@ -1445,9 +1445,7 @@ def api_run_plan(
         (not drill) and not explicit_off and bool(location.get("power_on"))
     )
     # Drill default is powered-off; isolation gate only when something will boot.
-    live = bool(location.get("live_restore", False)) and not drill and (
-        body.powered_off is not True
-    )
+    live = plans_module.uses_live_restore(location, drill=drill, powered_off=body.powered_off)
     if wants_power or live or int(body.qga_wait_sec or 0) > 0:
         _assert_power_on_isolation(
             power_on=wants_power,

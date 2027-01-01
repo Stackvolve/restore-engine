@@ -970,6 +970,7 @@ def list_node_storages(proxmox: ProxmoxAPI, node: str) -> list[dict[str, Any]]:
                 "type": str(row.get("type") or ""),
                 "enabled": enabled,
                 "active": active,
+                "shared": str(row.get("shared") or "0") in {"1", "True"},
                 "usable_for_vm_disks": supports_images,
                 "supports_disk_import": supports_images,
                 "avail_bytes": avail,

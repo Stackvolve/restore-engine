@@ -1010,6 +1010,7 @@ def run_plan_readiness(
 
     # Location nodes + storage
     member_count = 0
+    space_targets: dict[tuple[str, str], dict[str, Any]] = {}
     group_rows: list[list[dict[str, Any]]] = []
     if location and proxmox is not None:
         try:
@@ -1048,6 +1049,14 @@ def run_plan_readiness(
                         fail("pve.storage_disabled", f"Storage {sid!r} on {node} is disabled")
                     else:
                         ok_item("pve.storage", f"{node}: {sid} usable for VM disks")
+                        shared = bool(meta.get("shared"))
+                        # Proxmox reports 0 of 0 for a storage it can't read.
+                        readable = bool(meta.get("total_bytes") or meta.get("avail_bytes"))
+                        space_targets[("" if shared else node, sid)] = {
+                            "label": sid if shared else f"{node}: {sid}",
+                            "type": str(meta.get("type") or ""),
+                            "avail_bytes": int(meta.get("avail_bytes") or 0) if readable else None,
+                        }
                 except Exception as exc:
                     fail("pve.storage_list", f"Failed listing storages on {node}", public_error_message(exc))
 
@@ -1174,6 +1183,10 @@ def run_plan_readiness(
                         or "fidx estimate failed for all members"
                     ),
                 )
+            space = _check_free_space(space_targets, size_summary)
+            if space:
+                items.append(space)
+                errors += space["level"] == "error"
         except Exception as exc:
             warn("plan.sizes", "Could not compute restore size totals", public_error_message(exc))
             size_summary = None
@@ -1404,6 +1417,52 @@ def _record_assigned_targets(run: dict[str, Any], result: dict[str, Any]) -> Non
         run["next_vmid"] = max(assigned_ids) + 1
 
 
+# These storages compress by default, so data that looks too big may still fit.
+_COMPRESSING_STORAGE_TYPES = {"zfspool", "zfs", "btrfs"}
+
+
+def _check_free_space(
+    targets: dict[tuple[str, str], dict[str, Any]],
+    size_summary: dict[str, Any],
+) -> dict[str, Any] | None:
+    """Compare the restore size with the free space on the location's storages.
+
+    ``targets`` holds each storage once: a shared one, or a local one per node.
+    Returns None when Proxmox gives no free space or there is no size.
+    """
+    gross = int(size_summary.get("gross_bytes") or 0)
+    if not targets or any(t["avail_bytes"] is None for t in targets.values()):
+        return None
+    free = sum(t["avail_bytes"] for t in targets.values())
+    where = ", ".join(f"{t['label']}: {_format_bytes(t['avail_bytes'])} free" for t in targets.values())
+    data = size_summary.get("nonzero_bytes")
+    complete = int(size_summary.get("nonzero_missing_count") or 0) == 0
+    if data is not None and int(data) > free:
+        compresses = any(t["type"] in _COMPRESSING_STORAGE_TYPES for t in targets.values())
+        return _check_item(
+            "warn" if compresses else "error",
+            "pve.free_space",
+            f"Not enough free space: ~{_format_bytes(int(data))} to restore, {_format_bytes(free)} free",
+            where + ("; compression on the storage may still make it fit" if compresses else ""),
+        )
+    if gross > free:
+        known = data is not None and complete
+        return _check_item(
+            "warn",
+            "pve.free_space",
+            f"Free space is short: the disks are {_format_bytes(gross)} in full size, {_format_bytes(free)} free",
+            where
+            + (
+                f"; the data in them (~{_format_bytes(int(data or 0))}) fits on thin-provisioned storage"
+                if known
+                else "; how much data is in them is not known"
+            ),
+        )
+    if gross <= 0:
+        return None
+    return _check_item("ok", "pve.free_space", f"Enough free space: {_format_bytes(free)}", where)
+
+
 def _plan_run_preview(
     run: dict[str, Any],
     group_rows: list[list[dict[str, Any]]],
@@ -1432,6 +1491,18 @@ def _plan_run_preview(
         "first_group_index": start_idx,
         "first_group": first,
     }
+
+
+def uses_live_restore(location: dict[str, Any], *, drill: bool, powered_off: bool | None) -> bool:
+    """Whether a run with these settings restores live, so its VMs boot during the restore.
+
+    A live restore boots before the worker can unlink or remap the network
+    cards. A drill therefore uses it only on a location marked isolated;
+    elsewhere a drill restores first, isolates the VM and then starts it.
+    """
+    if not location.get("live_restore") or powered_off:
+        return False
+    return not drill or bool(location.get("isolated"))
 
 
 POWER_CONFLICT = "powered_off=true cannot be combined with power_on=true or qga_wait_sec > 0"
@@ -1575,7 +1646,7 @@ def _start_plan_run_unlocked(
         powered_off = is_drill and not do_power_on
     if do_power_on:
         powered_off = False
-    live = bool(location.get("live_restore", False)) and not bool(powered_off)
+    live = uses_live_restore(location, drill=is_drill, powered_off=powered_off)
 
     net_mode = _normalize_network_mode(location.get("network_mode"))
     lab_bridge = str(location.get("lab_bridge") or "").strip()
@@ -1915,6 +1986,11 @@ def aggregate_plan_run(
                     "power_on": data.get("power_on", "0") == "1",
                     "qga_ok": data.get("qga_ok", ""),
                     "qga_waited_sec": data.get("qga_waited_sec", ""),
+                    # The assurance rules read these, not only the UI.
+                    "http_check_url": data.get("http_check_url", ""),
+                    "http_check_ok": data.get("http_check_ok", ""),
+                    "hostname_match": data.get("hostname_match", ""),
+                    "hostname_warning": data.get("hostname_warning", ""),
                     "restore_started_at": data.get("restore_started_at", ""),
                     "updated_at": data.get("updated_at", ""),
                 }

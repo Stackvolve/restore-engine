@@ -1795,6 +1795,14 @@ def api_assure_plan(plan_id: str, request: Request, body: PlanAssureRequest | No
             status_code=400,
             detail="assurance_require_http is set but location has no http_check_url",
         )
+    if need_http and str(location.get("network_mode") or "").strip().lower() == "unlink":
+        raise HTTPException(
+            status_code=400,
+            detail=(
+                "assurance_require_http can't be used with network_mode=unlink: the restored VMs have no "
+                "network, so only another machine could answer. Use remap with a lab bridge, or require QGA"
+            ),
+        )
 
     qga_sec = 0
     power_on = False

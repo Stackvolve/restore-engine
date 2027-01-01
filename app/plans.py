@@ -1417,8 +1417,10 @@ def _record_assigned_targets(run: dict[str, Any], result: dict[str, Any]) -> Non
         run["next_vmid"] = max(assigned_ids) + 1
 
 
-# These storages compress by default, so data that looks too big may still fit.
-_COMPRESSING_STORAGE_TYPES = {"zfspool", "zfs", "btrfs"}
+# On these the data takes the room it has. Others (ZFS, Ceph, a NAS) can
+# compress, so data that looks too big may still fit: a warning, not an error
+# that could hold up a real recovery.
+_PLAIN_STORAGE_TYPES = {"lvm", "lvmthin", "dir"}
 
 
 def _check_free_space(
@@ -1438,7 +1440,7 @@ def _check_free_space(
     data = size_summary.get("nonzero_bytes")
     complete = int(size_summary.get("nonzero_missing_count") or 0) == 0
     if data is not None and int(data) > free:
-        compresses = any(t["type"] in _COMPRESSING_STORAGE_TYPES for t in targets.values())
+        compresses = any(t["type"] not in _PLAIN_STORAGE_TYPES for t in targets.values())
         return _check_item(
             "warn" if compresses else "error",
             "pve.free_space",
@@ -1676,6 +1678,7 @@ def _start_plan_run_unlocked(
         "vmid_start": location["vmid_start"],
         "bwlimit": location.get("bwlimit", 0),
         "live_restore": live,
+        "isolated": bool(location.get("isolated")),
         "powered_off": bool(powered_off),
         "power_on": do_power_on,
         "qga_wait_sec": qga_sec,
@@ -1880,7 +1883,8 @@ def advance_plan_runs(
                 target_storage=run["storage"],
                 storage_by_node=dict(run.get("storage_by_node") or {}),
                 vmid_start=vmid_start,
-                live_restore=bool(run.get("live_restore", False)),
+                # Asked again: a drill an older version started may have it switched on.
+                live_restore=uses_live_restore(run, drill=bool(run.get("drill")), powered_off=run.get("powered_off")),
                 bwlimit=int(run.get("bwlimit", 0) or 0),
                 restore_mode=str(run.get("restore_mode") or "normal"),
                 plan_run_id=run_id,
@@ -2138,6 +2142,13 @@ def evaluate_assurance_policy(
             return (
                 PlanAssurance.FAILED.value,
                 "HTTP check required but network checks from orchestrator are disabled on the location",
+                rto,
+            )
+        if str(run.get("network_mode") or "").strip().lower() == "unlink":
+            # The drilled VMs have no network, so whatever answered was another machine.
+            return (
+                PlanAssurance.FAILED.value,
+                "HTTP check required but the drill ran with unlinked network cards, so no restored VM can answer",
                 rto,
             )
         if not jobs:

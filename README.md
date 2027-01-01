@@ -246,7 +246,7 @@ See also **Safety notes** below and **[DOCKER.md](DOCKER.md)**.
 
 Power-on and QGA require **network isolation** (`unlink` / `remap`), an **isolated** location flag, or an explicit **allow non-isolated** override. **Live restore** boots before NIC changes can run — it needs an already-**isolated** location or `allow_non_isolated` (post-restore unlink/remap alone is not enough). A **drill** uses live restore only on an isolated location; on any other location it restores first, isolates the VM and then starts it. On a shared production L2, prefer powered-off drills.
 
-**HTTP checks from the orchestrator** need L3 from restore-engine to the guest URL. On bubble / remapped lab networks that path often does not exist — disable **Network checks from restore-engine** on the location and use **Require QGA** (works for Windows and Linux via the PVE guest agent). East-west “same VLAN” probes are a later optional design; they are not required for QGA-local assurance.
+**HTTP checks from the orchestrator** need L3 from restore-engine to the guest URL. The URL must lead to the restored VM, never to the live one: the check can't tell them apart. With `unlink` the restored VM has no network, so a plan that requires HTTP is refused there. On bubble / remapped lab networks that path often does not exist — disable **Network checks from restore-engine** on the location and use **Require QGA** (works for Windows and Linux via the PVE guest agent). East-west “same VLAN” probes are a later optional design; they are not required for QGA-local assurance.
 
 ## API tokens
 

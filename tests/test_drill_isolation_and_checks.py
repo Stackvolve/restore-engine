@@ -70,15 +70,28 @@ def test_a_powered_off_drill_never_restores_live(isolated: bool) -> None:
     assert run["live_restore"] is False and run["powered_off"] is True
 
 
+def test_later_groups_of_a_drill_an_older_version_started_do_not_restore_live() -> None:
+    run, _ = _start({**LOCATION, "network_mode": "unlink"}, drill=True, power_on=True)
+    old = {k: v for k, v in run.items() if k != "isolated"}
+    old.update(id="old-run", live_restore=True, status="RUNNING", job_ids_by_group=[["j1"], []], current_group_index=1)
+    old["pending_group_rows"] = [[ROW], [ROW]]
+    plans.save_plan_run(FakeRedis(), CFG, old)
+    seen: list[dict[str, Any]] = []
+    plans.advance_plan_runs(
+        FakeRedis(), CFG, enqueue_fn=lambda *_a, **kw: seen.append(kw) or {"job_ids": ["j9"]}
+    )
+    assert [kw["live_restore"] for kw in seen] == [False]
+
+
 # --- assurance rules on real job records ---------------------------------------------
 
 
-def _assured(**job: str) -> tuple[str, str]:
+def _assured(network_mode: str = "remap", **job: str) -> tuple[str, str]:
     jobstore.update_fields(CFG, "jh", {"job_id": "jh", "state": "COMPLETED", "vm_name": "web", **job})
     run = {
         "id": "run-http", "status": "COMPLETED", "drill": True, "job_ids_by_group": [["jh"]],
         "started_at": "2027-01-01T10:00:00+00:00", "finished_at": "2027-01-01T10:05:00+00:00",
-        "network_checks_from_orchestrator": True,
+        "network_checks_from_orchestrator": True, "network_mode": network_mode,
     }  # fmt: skip
     jobs = plans.aggregate_plan_run(FakeRedis(), CFG, run)["jobs"]
     status, detail, _ = plans.evaluate_assurance_policy(
@@ -95,6 +108,11 @@ def test_web_check_rule_passes_when_the_check_passed() -> None:
 def test_web_check_rule_fails_when_the_check_did_not_pass() -> None:
     assert _assured(http_check_url="http://10.0.0.1/health", http_check_ok="0")[0] == "FAILED"
     assert _assured(http_check_url="", http_check_ok="")[0] == "FAILED"
+
+
+def test_an_answer_cannot_come_from_a_vm_without_network() -> None:
+    status, detail = _assured("unlink", http_check_url="http://10.0.0.1/health", http_check_ok="1")
+    assert status == "FAILED" and "no restored VM can answer" in detail
 
 
 def test_host_name_warning_reaches_the_result() -> None:
@@ -152,12 +170,13 @@ def test_a_restore_that_does_not_fit_fails_the_check() -> None:
 
 
 def test_a_full_storage_fails_the_check() -> None:
-    ok, item = _space({"pve": _free(0)}, gross=2 * GIB, data=GIB)
+    ok, item = _space({"pve": _free(0, type="dir")}, gross=2 * GIB, data=GIB)
     assert ok is False and item and item["level"] == "error"
 
 
-def test_a_compressing_storage_gets_a_warning() -> None:
-    ok, item = _space({"pve": _free(50, type="zfspool")}, gross=200 * GIB, data=80 * GIB)
+@pytest.mark.parametrize("kind", ["zfspool", "rbd", "nfs"])
+def test_a_storage_that_may_compress_gets_a_warning(kind: str) -> None:
+    ok, item = _space({"pve": _free(50, type=kind)}, gross=200 * GIB, data=80 * GIB)
     assert ok is True and item and item["level"] == "warn"
 
 
@@ -174,7 +193,7 @@ def test_enough_space_is_said_so() -> None:
 
 def test_shared_storage_counts_once_and_local_storage_per_node() -> None:
     both = ("pve1", "pve2")
-    shared = {n: _free(50, shared=True) for n in both}
+    shared = {n: _free(50, shared=True, type="lvm") for n in both}
     local = {n: _free(50) for n in both}
     assert _space(shared, gross=80 * GIB, data=80 * GIB, nodes=both)[0] is False
     assert _space(local, gross=80 * GIB, data=80 * GIB, nodes=both)[0] is True
